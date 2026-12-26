@@ -64,6 +64,7 @@ def initial_conditions(k, background, thermodynamics):
     # well before the modes enter the horizon and while photons and baryons are tightly coupled
     early = slice(BEFORE_REIONIZATION)
     lna = jnp.minimum(interpolate(0.05 / k, background.tau, LNA), interpolate(0.0015, background.aH[early] / thermodynamics.opacity[early], LNA[early]))
+    lna = jax.lax.stop_gradient(lna)
     photon, neutrino = background.densities['photon'][0], background.densities['neutrino'][0]
     fraction = neutrino / (photon + neutrino)
     ktau = k * interpolate(lna, LNA, background.tau)
@@ -119,8 +120,8 @@ class StepGrid:
         return jnp.stack(ends, axis=1)
 
     def step_ends(self, start, background, thermodynamics):
-        """ln(a) at the end of each step, 0 after the last one."""
-        bounds = self.phase_bounds(background, thermodynamics)
+        """ln(a) at the end of each step, 0 after the last one. They are constant for the gradients."""
+        bounds = jax.lax.stop_gradient(self.phase_bounds(background, thermodynamics))
         edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.k), 1))], axis=1)
         rows = np.arange(len(self.k))[:, None]
         begin, end = edges[rows, self.phase], edges[rows, self.phase + 1]
@@ -138,13 +139,10 @@ class Perturbations:
     @classmethod
     def compute(cls, background, thermodynamics, grid, precision='standard'):
         """precision : 'standard' for single precision, except for tight coupling, or 'double'."""
-        dtype = {'standard': jnp.float32, 'double': jnp.float64}[precision]
-        values, slopes = (array.astype(dtype) for array in coefficients(background, thermodynamics))
+        values, slopes = (array.astype(library.PRECISIONS[precision]) for array in coefficients(background, thermodynamics))
         start, initial = initial_conditions(grid.k, background, thermodynamics)
         step_ends = grid.step_ends(start, background, thermodynamics)
-        nmodes, max_steps = grid.fractions.shape
-        output = library.call(f'perturbations_{precision}', (nmodes, max_steps + 1, 4), dtype, jnp.asarray(grid.k), values, slopes, start, initial, step_ends,
-                              jnp.asarray(grid.phase_ends, dtype=jnp.int32), start=np.float64(LNA[0]), spacing=np.float64(SPACING))
+        output = library.perturbations(precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
         output = output.astype(jnp.float64)
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output[..., :2], slopes=output[..., 2:])
 

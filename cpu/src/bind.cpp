@@ -1,11 +1,13 @@
-// CPU backend: the solvers shared with CUDA, and the adaptive integrations that choose their steps.
+// Python module of the CPU backend: the solvers for JAX, and the adaptive integrations that choose their steps.
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
-#include "ebax/calls.h"
+#include "ebax/handlers.h"
+#include "ebax/integrate.h"
+#include "ebax/recombination.h"
 
 namespace py = pybind11;
 using namespace ebax;
@@ -18,35 +20,6 @@ static Table<Real> as_table(const Array<Real> &values, const Array<Real> &slopes
         throw std::invalid_argument("values and slopes must have shape (number of points, NCOLUMNS)");
     return {values.data(), slopes.data(), start, spacing, (int) values.shape(0)};
 }
-
-template <typename Stored, int DOUBLE_PHASES>
-static ffi::Error perturbations(ffi::Buffer<ffi::F64> k, ffi::Buffer<DTYPE<Stored>> values, ffi::Buffer<DTYPE<Stored>> slopes, ffi::Buffer<ffi::F64> x_start,
-                                ffi::Buffer<ffi::F64> initial, ffi::Buffer<ffi::F64> step_ends, ffi::Buffer<ffi::S32> phase_ends,
-                                ffi::ResultBuffer<DTYPE<Stored>> output, double start, double spacing) {
-    PerturbationsCall<Stored> call;
-    const ffi::Error error = make_call<Stored>(k, values, slopes, x_start, initial, step_ends, phase_ends, output, start, spacing, call);
-    if (error.failure()) return error;
-    #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t item = 0; item < call.size(); item++) call.template run<DOUBLE_PHASES>(item);
-    return ffi::Error::Success();
-}
-
-static ffi::Error recombination_history(ffi::Buffer<ffi::F64> parameters, ffi::Buffer<ffi::F64> aH, ffi::Buffer<ffi::F64> step_ends,
-                                        ffi::ResultBuffer<ffi::F64> output, double start, double spacing) {
-    RecombinationCall call;
-    const ffi::Error error = make_call(parameters, aH, step_ends, output, start, spacing, call);
-    if (error.failure()) return error;
-    #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t item = 0; item < call.size(); item++) call.run(item);
-    return ffi::Error::Success();
-}
-
-constexpr auto perturbations_standard = &perturbations<float, 1>;  // double precision in the first phase, tight coupling
-constexpr auto perturbations_double = &perturbations<double, 0>;
-
-XLA_FFI_DEFINE_HANDLER_SYMBOL(perturbations_standard_handler, perturbations_standard, EBAX_BIND_PERTURBATIONS(float, ));
-XLA_FFI_DEFINE_HANDLER_SYMBOL(perturbations_double_handler, perturbations_double, EBAX_BIND_PERTURBATIONS(double, ));
-XLA_FFI_DEFINE_HANDLER_SYMBOL(recombination_handler, recombination_history, EBAX_BIND_RECOMBINATION());
 
 // Step size control, with a proportional-integral controller.
 struct Controller {
@@ -69,13 +42,14 @@ template <int PHASE>
 static void adapt_phase(double k, const Table<double> &table, double end, double tolerance, double &x, double &step, double *full, std::vector<double> &step_ends) {
     using System = typename Phase<double, PHASE>::System;
     if (!(end > x)) return;
-    double y[System::SIZE], output[NOUTPUTS];
+    const Wavenumber<double> wavenumber(k);
+    double y[System::SIZE];
     Workspace<System> work;
     Controller controller{step};
     load_state<System>(full, y);
     while (x < end - 1e-12) {
         const double used = std::min(controller.step, end - x);
-        take_step<System>(k, table, x, used, y, work, output);
+        take_step(table, wavenumber, x, used, y, work);
         double error = 0.;
         for (int i = 0; i < System::SIZE; i++) {
             const double updated = work.u[i] + work.stages[i][7];
@@ -144,16 +118,16 @@ static py::tuple adapt_perturbations(const Array<double> &k, const Array<double>
 static Array<double> adapt_recombination(const Array<double> &parameters, const Array<double> &aH, double start, double spacing, double x, double tolerance) {
     using namespace recombination;
     if (parameters.size() != 3 || aH.ndim() != 1) throw std::invalid_argument("expected 3 parameters and a 1D array for aH");
-    const Parameters values = {parameters.data()[0], parameters.data()[1], parameters.data()[2]};
+    const Parameters<double> values = {parameters.data()[0], parameters.data()[1], parameters.data()[2]};
     const Expansion expansion = {aH.data(), start, spacing, (int) aH.size()};
     double y[NVARIABLES];
-    recombination::Workspace work;
+    recombination::Workspace<double> work;
     Controller controller{1e-4};
     std::vector<double> steps = {x};
     initial_state(values, x, y);
     while (x < -1e-12) {
         const double used = std::min(controller.step, -x);
-        recombination::take_step(values, expansion, x, used, y, work);
+        recombination::take_step(values, expansion.hubble(x, used), x, used, y, work);
         double error = 0.;
         for (int i = 0; i < NVARIABLES; i++) error += std::pow(work.stages[i][7] / (tolerance * (1e-3 + std::abs(y[i]))), 2);
         if (controller.accept(std::sqrt(error / NVARIABLES), used)) {
@@ -174,7 +148,5 @@ PYBIND11_MODULE(cpu, module) {
     module.def("adapt_perturbations", &adapt_perturbations,
                "Choose the steps of each wavenumber with error control: returns the end of each step, and the last step of each phase.");
     module.def("adapt_recombination", &adapt_recombination, "Choose the steps of the recombination history with error control.");
-    module.def("perturbations_standard", []() {return py::capsule(reinterpret_cast<void *>(perturbations_standard_handler));});
-    module.def("perturbations_double", []() {return py::capsule(reinterpret_cast<void *>(perturbations_double_handler));});
-    module.def("recombination", []() {return py::capsule(reinterpret_cast<void *>(recombination_handler));});
+    module.def("handlers", &handlers, "Solvers to register with jax.ffi.register_ffi_target.");
 }

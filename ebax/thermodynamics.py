@@ -50,8 +50,10 @@ class Reionization:
         """Redshift that gives the optical depth ``tau_reio``, with Newton's method."""
         redshift = 7.7 * (tau_reio / 0.055)**(2. / 3.)
         for _ in range(5):
+            # The derivative of the solution is that of the last iteration, for a fixed starting point and slope.
+            redshift = jax.lax.stop_gradient(redshift)
             value, slope = jax.jvp(optical_depth, (redshift,), (jnp.ones_like(redshift),))
-            redshift = jnp.clip(redshift - (value - tau_reio) / slope, 1., 40.)
+            redshift = jnp.clip(redshift - (value - tau_reio) / jax.lax.stop_gradient(slope), 1., 40.)
         return redshift
 
 
@@ -69,8 +71,7 @@ class Thermodynamics:
     def compute(cls, params, background, steps, reionization=Reionization()):
         """``steps`` come from :func:`recombination_steps`. The heating of baryons by reionization is neglected."""
         temperature_cmb, hydrogen, helium_fraction = _recombination_parameters(params)
-        history = library.call('recombination', (len(steps), 12), jnp.float64, jnp.stack([temperature_cmb, hydrogen, helium_fraction]), background.aH,
-                               jnp.asarray(steps), start=np.float64(LNA[0]), spacing=np.float64(SPACING))
+        history = library.recombination(jnp.stack([temperature_cmb, hydrogen, helium_fraction]), background.aH, jnp.asarray(steps))
         ionized, ratio, ratio_slope = cls._interpolate(history, steps)
 
         # Before the integration: Saha equilibrium, and matter as hot as radiation

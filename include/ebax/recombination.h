@@ -40,18 +40,22 @@ constexpr double KELVIN = PLANCK * LIGHT / BOLTZMANN;  // from a level in 1/m to
 constexpr double FUDGE = 1.125;
 constexpr double THERMAL = 2. * PI * (ELECTRON_MASS / PLANCK) * (BOLTZMANN / PLANCK);  // (THERMAL T)^1.5 is the density of electron states
 
+constexpr int NPARAMETERS = 3;
+template <typename Number>
 struct Parameters {
-    double temperature;  // of the CMB today, in K
-    double hydrogen;  // density of hydrogen nuclei today, in 1/m^3
-    double helium_fraction;  // n_He / n_H
+    Number temperature;  // of the CMB today, in K
+    Number hydrogen;  // density of hydrogen nuclei today, in 1/m^3
+    Number helium_fraction;  // n_He / n_H
 };
 
 // 1 - x_H or 1 - x_He in Saha equilibrium.
-HOSTDEVICE double saha_neutral(double temperature, double density, double energy, double weight, double other_electrons) {
+template <typename Number>
+HOSTDEVICE Number saha_neutral(const Number &temperature, const Number &density, double energy, double weight, const Number &other_electrons) {
     // x (x + other) / (1 - x) = ratio
-    const double ratio = weight * pow(THERMAL * temperature, 1.5) * exp(-energy / temperature) / density;
-    const double linear = ratio + 2. + other_electrons;  // n^2 - linear n + (1 + other) = 0 for the neutral fraction n
-    return 2. * (1. + other_electrons) / (linear + sqrt(linear * linear - 4. * (1. + other_electrons)));
+    const Number root_states = square_root(THERMAL * temperature);
+    const Number ratio = weight * root_states * root_states * root_states * exponential(-energy / temperature) / density;
+    const Number linear = ratio + 2. + other_electrons;  // n^2 - linear n + (1 + other) = 0 for the neutral fraction n
+    return 2. * (1. + other_electrons) / (linear * (1. + square_root(1. - 4. * (1. + other_electrons) / linear / linear)));
 }
 
 // Probability that a photon escapes from a line, (1 - exp(-depth)) / depth.
@@ -62,8 +66,8 @@ HOSTDEVICE Number escape_probability(const Number &depth) {
 }
 
 // Derivative of the variables with respect to ln(a). hubble is in 1/s. Without helium, its fraction is constant.
-template <typename Number>
-HOSTDEVICE_CALL void derivative(const Parameters &parameters, bool with_helium, const Number &lna, const Number &hubble, const Number *y, Number *out) {
+template <typename Number, typename Scalar>
+HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_helium, const Number &lna, const Number &hubble, const Number *y, Number *out) {
     const Number redshift1 = exponential(-lna);
     const Number radiation_temperature = parameters.temperature * redshift1;
     const Number hydrogen_density = parameters.hydrogen * redshift1 * redshift1 * redshift1;
@@ -119,31 +123,64 @@ HOSTDEVICE_CALL void derivative(const Parameters &parameters, bool with_helium, 
     out[HELIUM] = -(singlet + triplet) * inverse_hubble;
 }
 
+constexpr int NTIMES = 6;  // stages 6 and 7 are at the same time as stage 5
+
+// Hubble rate in 1/s at the time of each stage of a step, and its derivative with respect to ln(a) at the start.
+template <typename Number>
+struct Hubble {
+    Number values[NTIMES], slope;
+};
+
 // Conformal Hubble rate (1/Mpc) on a uniform grid of ln(a).
 struct Expansion {
     const double *aH;
     double start, spacing;
     int size;
 
-    // Hubble rate in 1/s and its derivative with respect to ln(a)
-    HOSTDEVICE void hubble(double lna, double &value, double &slope) const {
+    // The Hubble rate at lna is weights[0] aH[index] + weights[1] aH[index + 1]
+    HOSTDEVICE int locate(double lna, double *weights) const {
         const double position = (lna - start) / spacing;
         int index = (int) position;
         index = index < 0 ? 0 : (index > size - 2 ? size - 2 : index);
-        const double difference = aH[index + 1] - aH[index], unit = exponential(-lna) * (LIGHT / MEGAPARSEC);
-        value = unit * (aH[index] + (position - index) * difference);
-        slope = unit * difference / spacing - value;
+        const double fraction = position - index, unit = exponential(-lna) * (LIGHT / MEGAPARSEC);
+        weights[0] = unit * (1. - fraction);
+        weights[1] = unit * fraction;
+        return index;
+    }
+
+    HOSTDEVICE Hubble<double> hubble(double x, double step) const {
+        Hubble<double> out;
+        double weights[2];
+        for (int time = NTIMES - 1; time >= 0; time--) {
+            const int index = locate(x + rodas5p::stage_time(time) * step, weights);
+            out.values[time] = weights[0] * aH[index] + weights[1] * aH[index + 1];
+            if (time == 0) out.slope = (weights[0] + weights[1]) * (aH[index + 1] - aH[index]) / spacing - out.values[0];
+        }
+        return out;
+    }
+
+    // Transpose of hubble: aH_bar += its transpose applied to the derivatives with respect to the values and the slope
+    HOSTDEVICE void hubble_adjoint(double x, double step, Hubble<double> bar, double *aH_bar) const {
+        double weights[2];
+        bar.values[0] -= bar.slope;
+        for (int time = 0; time < NTIMES; time++) {
+            const int index = locate(x + rodas5p::stage_time(time) * step, weights);
+            const double slope_bar = time == 0 ? bar.slope * (weights[0] + weights[1]) / spacing : 0.;
+            aH_bar[index] += weights[0] * bar.values[time] - slope_bar;
+            aH_bar[index + 1] += weights[1] * bar.values[time] + slope_bar;
+        }
     }
 };
 
+template <typename Number>
 struct Workspace {
-    double u[NVARIABLES], stages[NVARIABLES][rodas5p::NSTAGES];
+    Number u[NVARIABLES], stages[NVARIABLES][rodas5p::NSTAGES];
 };
 
-template <int STAGE>
-HOSTDEVICE void evaluate_stage(const Parameters &parameters, const Expansion &expansion, bool with_helium, double x, double step, const double *y,
-                               const double (&inverse)[NVARIABLES][NVARIABLES], const Dual<NVARIABLES + 1> *jacobian, Workspace &work) {
-    double rhs[NVARIABLES];
+template <int STAGE, typename Number>
+HOSTDEVICE void evaluate_stage(const Parameters<Number> &parameters, const Hubble<Number> &hubble, bool with_helium, double x, double step, const Number *y,
+                               const Number (&inverse)[NVARIABLES][NVARIABLES], const Dual<NVARIABLES + 1, Number> *jacobian, Workspace<Number> &work) {
+    Number rhs[NVARIABLES];
     if constexpr (STAGE == 0) {
         for (int i = 0; i < NVARIABLES; i++) rhs[i] = jacobian[i].value;
     }
@@ -151,40 +188,36 @@ HOSTDEVICE void evaluate_stage(const Parameters &parameters, const Expansion &ex
         UNROLL
         for (int i = 0; i < NVARIABLES; i++) {
             if constexpr (STAGE < 6) {
-                double sum = y[i];
+                Number sum = y[i];
                 UNROLL
-                for (int r = 0; r < STAGE; r++) sum += rodas5p::state_weight(STAGE, r) * work.stages[i][r];
+                for (int r = 0; r < STAGE; r++) sum = sum + rodas5p::state_weight(STAGE, r) * work.stages[i][r];
                 work.u[i] = sum;
             }
-            else work.u[i] += work.stages[i][STAGE - 1];
+            else work.u[i] = work.u[i] + work.stages[i][STAGE - 1];
         }
-        const double stage_x = x + rodas5p::stage_time(STAGE) * step;
-        double hubble, hubble_slope;
-        expansion.hubble(stage_x, hubble, hubble_slope);
-        derivative(parameters, with_helium, stage_x, hubble, work.u, rhs);
+        derivative(parameters, with_helium, Number(x + rodas5p::stage_time(STAGE) * step), hubble.values[STAGE < NTIMES ? STAGE : NTIMES - 1], work.u, rhs);
     }
     UNROLL
     for (int i = 0; i < NVARIABLES; i++) {
-        double sum = 0.;
+        Number sum = rhs[i] + step * rodas5p::drift_weight(STAGE) * jacobian[i].slope[NVARIABLES];
         UNROLL
-        for (int r = 0; r < STAGE; r++) sum += rodas5p::stage_weight(STAGE, r) * work.stages[i][r];
-        rhs[i] += sum / step + step * rodas5p::drift_weight(STAGE) * jacobian[i].slope[NVARIABLES];
+        for (int r = 0; r < STAGE; r++) sum = sum + rodas5p::stage_weight(STAGE, r) / step * work.stages[i][r];
+        rhs[i] = sum;
     }
     UNROLL
     for (int i = 0; i < NVARIABLES; i++) work.stages[i][STAGE] = inverse[i][0] * rhs[0] + inverse[i][1] * rhs[1] + inverse[i][2] * rhs[2];
 }
 
 // One step from x to x + step. The new state is u + stages[7], and stages[7] estimates the error.
-HOSTDEVICE void take_step(const Parameters &parameters, const Expansion &expansion, double x, double step, const double *y, Workspace &work) {
-    using Number = Dual<NVARIABLES + 1>;
-    const bool with_helium = y[HELIUM] > 1e-7;  // helium recombines completely, before hydrogen
-    double hubble, hubble_slope;
-    expansion.hubble(x, hubble, hubble_slope);
-    Number variables[NVARIABLES], jacobian[NVARIABLES];
-    for (int i = 0; i < NVARIABLES; i++) variables[i] = Number::variable(y[i], i);
-    const Number time = Number::variable(x, NVARIABLES);
-    derivative(parameters, with_helium, time, time.chain(hubble, hubble_slope), variables, jacobian);
-    double matrix[NVARIABLES][NVARIABLES], inverse[NVARIABLES][NVARIABLES];
+template <typename Number>
+HOSTDEVICE void take_step(const Parameters<Number> &parameters, const Hubble<Number> &hubble, double x, double step, const Number *y, Workspace<Number> &work) {
+    using Variable = Dual<NVARIABLES + 1, Number>;
+    const bool with_helium = value_of(y[HELIUM]) > 1e-7;  // helium recombines completely, before hydrogen
+    Variable variables[NVARIABLES], jacobian[NVARIABLES];
+    for (int i = 0; i < NVARIABLES; i++) variables[i] = Variable::variable(y[i], i);
+    const Variable time = Variable::variable(Number(x), NVARIABLES);
+    derivative(parameters, with_helium, time, time.chain(hubble.values[0], hubble.slope), variables, jacobian);
+    Number matrix[NVARIABLES][NVARIABLES], inverse[NVARIABLES][NVARIABLES];
     UNROLL
     for (int i = 0; i < NVARIABLES; i++) {
         UNROLL
@@ -197,54 +230,125 @@ HOSTDEVICE void take_step(const Parameters &parameters, const Expansion &expansi
         for (int j = 0; j < 3; j++)
             inverse[j][i] = matrix[(i + 1) % 3][(j + 1) % 3] * matrix[(i + 2) % 3][(j + 2) % 3] - matrix[(i + 1) % 3][(j + 2) % 3] * matrix[(i + 2) % 3][(j + 1) % 3];
     }
-    const double inverse_determinant = 1. / (matrix[0][0] * inverse[0][0] + matrix[0][1] * inverse[1][0] + matrix[0][2] * inverse[2][0]);
+    const Number inverse_determinant = 1. / (matrix[0][0] * inverse[0][0] + matrix[0][1] * inverse[1][0] + matrix[0][2] * inverse[2][0]);
     UNROLL
     for (int i = 0; i < 3; i++) {
         UNROLL
-        for (int j = 0; j < 3; j++) inverse[i][j] *= inverse_determinant;
+        for (int j = 0; j < 3; j++) inverse[i][j] = inverse[i][j] * inverse_determinant;
     }
-    evaluate_stage<0>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<1>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<2>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<3>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<4>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<5>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<6>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
-    evaluate_stage<7>(parameters, expansion, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<0>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<1>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<2>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<3>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<4>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<5>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<6>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
+    evaluate_stage<7>(parameters, hubble, with_helium, x, step, y, inverse, jacobian, work);
 }
 
 // Saha equilibrium for helium and hydrogen, and matter at the temperature of radiation.
-HOSTDEVICE void initial_state(const Parameters &parameters, double x, double *y) {
-    const double temperature = parameters.temperature * exp(-x), density = parameters.hydrogen * exp(-3. * x);
-    y[HYDROGEN] = 1. - saha_neutral(temperature, density, KELVIN * H_ION, 1., parameters.helium_fraction);
-    y[HELIUM] = 1. - saha_neutral(temperature, density * parameters.helium_fraction, KELVIN * HE_ION, 4., 1. / parameters.helium_fraction);
-    y[TEMPERATURE] = 1.;
+template <typename Number>
+HOSTDEVICE void initial_state(const Parameters<Number> &parameters, double x, Number *y) {
+    const Number temperature = parameters.temperature * exp(-x), density = parameters.hydrogen * exp(-3. * x);
+    y[HYDROGEN] = 1. - saha_neutral<Number>(temperature, density, KELVIN * H_ION, 1., parameters.helium_fraction);
+    y[HELIUM] = 1. - saha_neutral<Number>(temperature, density * parameters.helium_fraction, KELVIN * HE_ION, 4., 1. / parameters.helium_fraction);
+    y[TEMPERATURE] = Number(1.);
+}
+
+// Weighted sum of the stages of the variable i, for the continuous extension
+template <typename Number>
+HOSTDEVICE Number dense_output(const Workspace<Number> &work, int dense, int i) {
+    Number sum(0.);
+    UNROLL
+    for (int s = 0; s < rodas5p::NSTAGES; s++) sum = sum + rodas5p::dense_weight(dense, s) * work.stages[i][s];
+    return sum;
 }
 
 // output has one row more than there are steps, the last one with the final state only.
-HOSTDEVICE void integrate(const Parameters &parameters, const Expansion &expansion, const double *step_ends, int nsteps, double x, double *output) {
+HOSTDEVICE void integrate(const Parameters<double> &parameters, const Expansion &expansion, const double *step_ends, int nsteps, double x, double *output) {
     double y[NVARIABLES];
-    Workspace work;
+    Workspace<double> work;
     initial_state(parameters, x, y);
     for (int istep = 0; istep <= nsteps; istep++) {
         double *row = output + istep * NOUTPUTS;
         for (int i = 0; i < NVARIABLES; i++) row[i] = y[i];
-        if (istep < nsteps) take_step(parameters, expansion, x, step_ends[istep] - x, y, work);
+        if (istep == nsteps) {
+            for (int i = NVARIABLES; i < NOUTPUTS; i++) row[i] = 0.;
+            break;
+        }
+        const double step = step_ends[istep] - x;
+        take_step(parameters, expansion.hubble(x, step), x, step, y, work);
         UNROLL
         for (int dense = 0; dense < rodas5p::NDENSE; dense++) {
             UNROLL
-            for (int i = 0; i < NVARIABLES; i++) {
-                double sum = 0.;
-                if (istep < nsteps) {
-                    UNROLL
-                    for (int s = 0; s < rodas5p::NSTAGES; s++) sum += rodas5p::dense_weight(dense, s) * work.stages[i][s];
-                }
-                row[(1 + dense) * NVARIABLES + i] = sum;
-            }
+            for (int i = 0; i < NVARIABLES; i++) row[(1 + dense) * NVARIABLES + i] = dense_output(work, dense, i);
         }
-        if (istep == nsteps) break;
         for (int i = 0; i < NVARIABLES; i++) y[i] = work.u[i] + work.stages[i][rodas5p::NSTAGES - 1];
         x = step_ends[istep];
+    }
+}
+
+// The derivatives of the integration are obtained in two parts. The derivatives of each step with respect to its inputs do not depend on those of
+// the other steps, so that they are computed in parallel. A sweep from the last step to the first one then combines them.
+constexpr int NINPUTS = NVARIABLES + NPARAMETERS + NTIMES + 1;  // state at the start of the step, parameters, Hubble rates
+
+// Derivatives of the new state and of the coefficients of the interpolation with respect to NDIRECTIONS inputs, the first of which is given.
+// jacobian has shape (NOUTPUTS, NINPUTS).
+template <int NDIRECTIONS>
+HOSTDEVICE void linearize_step(const double *parameters, const Expansion &expansion, double x, double step, const double *y, int first, double *jacobian) {
+    using Number = Dual<NDIRECTIONS>;
+    const Hubble<double> hubble = expansion.hubble(x, step);
+    Number inputs[NINPUTS];
+    for (int i = 0; i < NVARIABLES; i++) inputs[i] = Number(y[i]);
+    for (int i = 0; i < NPARAMETERS; i++) inputs[NVARIABLES + i] = Number(parameters[i]);
+    for (int i = 0; i < NTIMES; i++) inputs[NVARIABLES + NPARAMETERS + i] = Number(hubble.values[i]);
+    inputs[NINPUTS - 1] = Number(hubble.slope);
+    for (int i = 0; i < NDIRECTIONS; i++) inputs[first + i].slope[i] = 1.;
+    Hubble<Number> hubble_input;
+    for (int i = 0; i < NTIMES; i++) hubble_input.values[i] = inputs[NVARIABLES + NPARAMETERS + i];
+    hubble_input.slope = inputs[NINPUTS - 1];
+    Workspace<Number> work;
+    take_step<Number>({inputs[NVARIABLES], inputs[NVARIABLES + 1], inputs[NVARIABLES + 2]}, hubble_input, x, step, inputs, work);
+    for (int i = 0; i < NVARIABLES; i++) {
+        const Number end = work.u[i] + work.stages[i][rodas5p::NSTAGES - 1];
+        for (int direction = 0; direction < NDIRECTIONS; direction++) jacobian[i * NINPUTS + first + direction] = end.slope[direction];
+        for (int dense = 0; dense < rodas5p::NDENSE; dense++) {
+            const Number coefficient = dense_output(work, dense, i);
+            for (int direction = 0; direction < NDIRECTIONS; direction++)
+                jacobian[((1 + dense) * NVARIABLES + i) * NINPUTS + first + direction] = coefficient.slope[direction];
+        }
+    }
+}
+
+// Derivatives of a function of the output of integrate with respect to the parameters and to aH, given its derivatives with respect to the output,
+// and the result of linearize_step for each step. aH_bar must be 0 at the start.
+HOSTDEVICE void integrate_adjoint(const double *parameters, const Expansion &expansion, const double *step_ends, int nsteps, double x_start, const double *jacobians,
+                                  const double *output_bar, double *parameters_bar, double *aH_bar) {
+    double y_bar[NVARIABLES], inputs_bar[NINPUTS];
+    for (int i = 0; i < NVARIABLES; i++) y_bar[i] = output_bar[nsteps * NOUTPUTS + i];
+    for (int i = 0; i < NPARAMETERS; i++) parameters_bar[i] = 0.;
+    for (int istep = nsteps - 1; istep >= 0; istep--) {
+        const double *jacobian = jacobians + istep * NOUTPUTS * NINPUTS, *row = output_bar + istep * NOUTPUTS;
+        UNROLL
+        for (int input = 0; input < NINPUTS; input++) {
+            double sum = 0.;
+            UNROLL
+            for (int i = 0; i < NOUTPUTS; i++) sum += jacobian[i * NINPUTS + input] * (i < NVARIABLES ? y_bar[i < NVARIABLES ? i : 0] : row[i]);
+            inputs_bar[input] = sum;
+        }
+        for (int i = 0; i < NVARIABLES; i++) y_bar[i] = inputs_bar[i] + row[i];
+        for (int i = 0; i < NPARAMETERS; i++) parameters_bar[i] += inputs_bar[NVARIABLES + i];
+        Hubble<double> hubble_bar;
+        for (int i = 0; i < NTIMES; i++) hubble_bar.values[i] = inputs_bar[NVARIABLES + NPARAMETERS + i];
+        hubble_bar.slope = inputs_bar[NINPUTS - 1];
+        const double x = istep > 0 ? step_ends[istep - 1] : x_start;
+        expansion.hubble_adjoint(x, step_ends[istep] - x, hubble_bar, aH_bar);
+    }
+    using Number = Dual<NPARAMETERS>;
+    Number y[NVARIABLES];
+    initial_state<Number>({Number::variable(parameters[0], 0), Number::variable(parameters[1], 1), Number::variable(parameters[2], 2)}, x_start, y);
+    for (int i = 0; i < NVARIABLES; i++) {
+        for (int parameter = 0; parameter < NPARAMETERS; parameter++) parameters_bar[parameter] += y_bar[i] * y[i].slope[parameter];
     }
 }
 

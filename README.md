@@ -5,7 +5,7 @@ GPU, and to be easy to extend.
 
 **Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for flat ΛCDM with massless neutrinos.
 P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc, in 9 ms for one
-cosmology and 14 ms for 64 on an A100. Not there yet: gradients of the compiled solvers, massive neutrinos, dark energy, CMB
+cosmology and 14 ms for 64 on an A100. Gradients work, in reverse mode only. Not there yet: massive neutrinos, dark energy, CMB
 spectra, a cosmoprimo engine.
 
 ## Use
@@ -19,6 +19,7 @@ model = Model()  # chooses the time steps, for a fiducial cosmology
 power = jax.jit(lambda params: model(params).matter_power([0., 1.]))  # Mpc^3, at the wavenumbers model.grid.k in 1/Mpc
 power({'h': 0.67, 'omega_cdm': 0.12})
 jax.vmap(power)({'h': h, 'omega_cdm': omega_cdm})  # arrays of parameters: one call of the solvers for the whole batch
+jax.jit(jax.value_and_grad(lambda params: power(params).sum()))({'h': 0.67, 'omega_cdm': 0.12})  # also under jax.vmap
 ```
 
 Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS`. The helium fraction `YHe` is one of them: it is not
@@ -32,12 +33,14 @@ computed from nucleosynthesis.
 | `ebax/thermodynamics.py` | recombination, reionization, opacity, baryon sound speed, drag epoch |
 | `ebax/perturbations.py` | coefficients of the equations, phases of the integration, initial conditions, choice of the steps |
 | `ebax/model.py` | the whole calculation, and the power spectrum |
+| `ebax/library.py` | the compiled solvers as JAX functions, with their gradients |
 | `include/ebax/synchronous.h` | perturbation equations, and the linear solve of each set of variables |
-| `include/ebax/integrate.h` | phases of the integration, and the time stepping |
-| `include/ebax/recombination.h` | RECFAST 1.5.2 equations and their integration |
+| `include/ebax/linear.h` | products with the matrix of the equations, its transpose and its derivatives, from the terms listed in `synchronous.h` |
+| `include/ebax/integrate.h`, `adjoint.h` | phases of the integration and time stepping, and the gradient of the integration |
+| `include/ebax/recombination.h` | RECFAST 1.5.2 equations, their integration and its gradient |
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
 | `include/ebax/calls.h` | arrays exchanged with JAX |
-| `cpu/`, `cuda/` | loops over threads and Python bindings; both compile the headers above |
+| `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above |
 
 ## Method
 
@@ -50,6 +53,8 @@ computed from nucleosynthesis.
 - Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU.
 - The heating of baryons by reionization is neglected.
+- The gradient is that of the operations of the integration, taken backwards. Its cost does not depend on the number of parameters. The positions of
+  the steps and of the switches between sets of variables are constant for it: they only change the result by the error of the integration.
 
 ## Build
 
