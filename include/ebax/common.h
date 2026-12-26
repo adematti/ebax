@@ -20,80 +20,28 @@
 #define ELEMENTWISE
 #define UNROLL_STAGES
 #else
-#define UNROLL _Pragma("GCC unroll 64")
+#define UNROLL _Pragma("GCC unroll 256")
 #define ELEMENTWISE _Pragma("omp simd")
 #define UNROLL_STAGES _Pragma("GCC unroll 1")
 #endif
 
 namespace ebax {
 
-// Functions of ln(a) that enter the coefficients of the linear system. aH is the conformal Hubble rate in 1/Mpc, and
-// g_x = 4 pi G a^2 rho_x in 1/Mpc^2.
-enum Column {
-    INVERSE_RATE,        // 1 / aH
-    INVERSE_RATE2,       // 1 / aH^2
-    SCATTERING,          // kappa' / aH
-    INVERSE_TAU,         // 1 / (aH tau)
-    SOUND_SPEED2,        // c_b^2 / aH
-    DENSITY_CDM,         // g_c / aH^2
-    DENSITY_BARYON,
-    DENSITY_PHOTON,
-    DENSITY_NEUTRINO,
-    FLUX_BARYON,         // g_b / aH
-    FLUX_PHOTON,
-    FLUX_NEUTRINO,
-    DRAG,                // R kappa' / aH, R = 4 rho_g / (3 rho_b)
-    RADIATION,           // g_g + g_nu
-    DRAG_CONFORMAL,      // R kappa'
-    NCOLUMNS,
-    UNIT = NCOLUMNS      // stands for a column equal to 1, which is not in the table
-};
-
-// The equations depend on the wavenumber k only through products of a column and a power of k, called rates.
-HOSTDEVICE constexpr int wavenumber_power(int column) {
-    switch (column) {
-        case INVERSE_RATE: case SOUND_SPEED2: return 1;
-        case INVERSE_RATE2: return 2;
-        case FLUX_BARYON: case FLUX_PHOTON: case FLUX_NEUTRINO: case DRAG_CONFORMAL: return -1;
-        case RADIATION: return -2;
-        default: return 0;
+// operation.run<FIRST>(), operation.run<FIRST + 1>(), ..., operation.run<LAST - 1>(): a loop whose index is a constant for the compiler.
+template <int FIRST, int LAST, class Operation>
+HOSTDEVICE void repeat(const Operation &operation) {
+    if constexpr (LAST - FIRST == 1) operation.template run<FIRST>();
+    else if constexpr (LAST > FIRST) {
+        constexpr int MIDDLE = (FIRST + LAST) / 2;
+        repeat<FIRST, MIDDLE>(operation);
+        repeat<MIDDLE, LAST>(operation);
     }
 }
 
-template <typename Real>
-struct Wavenumber {
-    Real powers[5];  // from k^-2 to k^2
-
-    HOSTDEVICE explicit Wavenumber(double k) : powers{Real(1. / (k * k)), Real(1. / k), Real(1), Real(k), Real(k * k)} {}
-    HOSTDEVICE Real scale(int column) const {return powers[2 + wavenumber_power(column)];}
-};
-
-// Table of the columns on a uniform grid of ln(a), with their derivatives with respect to ln(a).
-template <typename Stored>
-struct Table {
-    const Stored *values, *slopes;
-    double start, spacing;
-    int size;
-
-    // Row before x, and position of x between this row and the next one
-    template <typename Real>
-    HOSTDEVICE int locate(double x, Real &fraction) const {
-        const double position = (x - start) / spacing;
-        int index = (int) position;
-        index = index < 0 ? 0 : (index > size - 2 ? size - 2 : index);
-        fraction = (Real) (position - index);
-        return index;
-    }
-};
-
-// Rates at x, or their slopes: rows is table.values or table.slopes.
-template <typename Stored, typename Real>
-HOSTDEVICE void interpolate(const Stored *rows, const Table<Stored> &table, const Wavenumber<Real> &wavenumber, double x, Real *rate) {
-    Real fraction;
-    const Stored *row = rows + table.locate(x, fraction) * NCOLUMNS;
+template <int SIZE, typename Real>
+HOSTDEVICE void set_zero(Real *out) {
     UNROLL
-    for (int column = 0; column < NCOLUMNS; column++)
-        rate[column] = wavenumber.scale(column) * (Real(row[column]) + fraction * Real(row[column + NCOLUMNS] - row[column]));
+    for (int i = 0; i < SIZE; i++) out[i] = Real(0);
 }
 
 // *target += value, for a target shared by several threads
@@ -105,19 +53,6 @@ HOSTDEVICE void add_shared(Real *target, Real value) {
     #pragma omp atomic
     *target += value;
 #endif
-}
-
-// Transpose of interpolate: rows_bar += its transpose applied to rate_bar
-template <typename Stored, typename Real>
-HOSTDEVICE void interpolate_adjoint(Stored *rows_bar, const Table<Stored> &table, const Wavenumber<Real> &wavenumber, double x, const Real *rate_bar) {
-    Real fraction;
-    Stored *row = rows_bar + table.locate(x, fraction) * NCOLUMNS;
-    UNROLL
-    for (int column = 0; column < NCOLUMNS; column++) {
-        const Real value = wavenumber.scale(column) * rate_bar[column];
-        add_shared(row + column, Stored((Real(1) - fraction) * value));
-        add_shared(row + column + NCOLUMNS, Stored(fraction * value));
-    }
 }
 
 }  // namespace ebax

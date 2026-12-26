@@ -20,7 +20,8 @@ for _platform, _module in {'cpu': cpu, 'CUDA': cuda}.items():
     if _module is None: continue
     for _name, _handler in _module.handlers().items(): jax.ffi.register_ffi_target(f'ebax_{_name}', _handler, platform=_platform)
 
-NOUTPUTS = 4
+#: Sizes of the arrays, and choice of the steps, for each content of the universe, see background.py
+CONTENTS = {'minimal': cpu.minimal, 'extended': cpu.extended}
 RECOMBINATION_NOUTPUTS, RECOMBINATION_NINPUTS = 12, 13
 PRECISIONS = {'standard': jnp.float32, 'double': jnp.float64}
 
@@ -31,43 +32,46 @@ def _call(name, outputs, *args):
     return jax.ffi.ffi_call(f'ebax_{name}', outputs, vmap_method='broadcast_all')(*args, start=np.float64(LNA[0]), spacing=np.float64(SPACING))
 
 
-def _perturbations(precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
+def _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
     nmodes, max_steps = step_ends.shape
     # a trajectory without rows is not recorded
-    outputs = [((nmodes, max_steps + 1, NOUTPUTS), PRECISIONS[precision]), ((nmodes, max_steps + 1 if record else 0, cpu.STATE_SIZE), jnp.float64)]
-    return _call(f'perturbations_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
+    outputs = [((nmodes, max_steps + 1, CONTENTS[content].NOUTPUTS), PRECISIONS[precision]),
+               ((nmodes, max_steps + 1 if record else 0, CONTENTS[content].STATE_SIZE), jnp.float64)]
+    return _call(f'perturbations_{content}_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(0,))
-def perturbations(precision, k, values, slopes, start, initial, step_ends, phase_ends):
+@partial(jax.custom_vjp, nondiff_argnums=(0, 1))
+def perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends):
     """Integrate the perturbations of each wavenumber.
 
     Parameters
     ----------
+    content : 'minimal' or 'extended', see background.py.
     precision : 'standard' for single precision, except for tight coupling, or 'double'.
     k : wavenumbers.
-    values, slopes : columns of include/ebax/common.h on the grid of ln(a), and their derivatives, of the type of ``precision``.
+    values, slopes : columns of include/ebax/columns.h on the grid of ln(a), and their derivatives, of the type of ``precision``.
     start, initial : ln(a) at the start, and state at that time, of shape (number of wavenumbers, STATE_SIZE).
     step_ends : end of each step, of shape (number of wavenumbers, number of steps).
     phase_ends : last step of each phase, of shape (number of wavenumbers, NPHASES).
 
     Returns
     -------
-    Array of shape (number of wavenumbers, number of steps + 1, 4): density contrasts of cdm and baryons and their derivatives with respect to ln(a).
+    Array of shape (number of wavenumbers, number of steps + 1, NOUTPUTS): density contrasts of cdm, baryons and massive neutrinos, if any, and their
+    derivatives with respect to ln(a). That of massive neutrinos is relative to the density that they would have without mass.
     """
-    return _perturbations(precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
+    return _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
 
 
-def _perturbations_forward(precision, *args):
-    output, trajectory = _perturbations(precision, *args, record=True)
+def _perturbations_forward(content, precision, *args):
+    output, trajectory = _perturbations(content, precision, *args, record=True)
     return output, (args, trajectory)
 
 
-def _perturbations_backward(precision, residuals, output_bar):
+def _perturbations_backward(content, precision, residuals, output_bar):
     args, trajectory = residuals
     values, initial = args[1], args[4]
     outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype), (trajectory.shape, trajectory.dtype)]
-    values_bar, slopes_bar, initial_bar, _ = _call(f'perturbations_adjoint_{precision}', outputs, *args, trajectory, output_bar)
+    values_bar, slopes_bar, initial_bar, _ = _call(f'perturbations_adjoint_{content}_{precision}', outputs, *args, trajectory, output_bar)
     return None, values_bar, slopes_bar, None, initial_bar, None, None
 
 

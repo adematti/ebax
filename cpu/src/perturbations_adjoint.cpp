@@ -8,9 +8,9 @@ static ffi::Error perturbations_adjoint(Input<double> k, Input<Stored> values, I
                                         double start, double spacing) {
     clear<Stored>(values_bar);
     clear<Stored>(slopes_bar);
-    return call_perturbations_adjoint<Stored>(k, values, slopes, x_start, initial, step_ends, phase_ends, trajectory, output_bar, values_bar, slopes_bar, initial_bar,
+    return call_perturbations_adjoint<Inputs>(k, values, slopes, x_start, initial, step_ends, phase_ends, trajectory, output_bar, values_bar, slopes_bar, initial_bar,
                                               trajectory_bar, start, spacing, [](const auto &call) {
-        return parallel_for(call.size(), [&](size_t item) {call.template run<true, DOUBLE_PHASES>(item);});
+        return parallel_for(call.size(), [&](size_t item) {call.template run<true>(item);});
     });
 }
 

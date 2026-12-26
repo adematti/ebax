@@ -15,13 +15,17 @@ execute_process(COMMAND "${Python_EXECUTABLE}" -c "from jax import ffi; print(ff
                 OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE XLA_INCLUDE_DIR COMMAND_ERROR_IS_FATAL ANY)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 
-# The perturbations are compiled for two precisions, in separate files to compile faster. Each backend is a Python module, ebaxlib.cpu or ebaxlib.cuda.
+# The perturbations are compiled for each content of the universe, a struct of include/ebax/columns.h, and two precisions, in separate files to compile faster.
+# Each backend is a Python module, ebaxlib.cpu or ebaxlib.cuda.
 function(add_backend backend extension)
-    foreach(is_double 0 1)
-        set(objects ebax_${backend}_perturbations_${is_double})
-        add_library(${objects} OBJECT ${backend}/src/perturbations.${extension} ${backend}/src/perturbations_adjoint.${extension})
-        target_compile_definitions(${objects} PRIVATE EBAX_DOUBLE=${is_double})
-        list(APPEND targets ${objects})
+    foreach(content Minimal Extended)
+        foreach(precision standard double)
+            string(TOLOWER ${content}_${precision} suffix)
+            set(objects ebax_${backend}_perturbations_${suffix})
+            add_library(${objects} OBJECT ${backend}/src/perturbations.${extension} ${backend}/src/perturbations_adjoint.${extension})
+            target_compile_definitions(${objects} PRIVATE EBAX_CONTENT=${content} EBAX_SUFFIX=${suffix} EBAX_DOUBLE=$<STREQUAL:${precision},double>)
+            list(APPEND targets ${objects})
+        endforeach()
     endforeach()
     pybind11_add_module(ebax_${backend} ${backend}/src/bind.cpp ${backend}/src/recombination.${extension})
     target_link_libraries(ebax_${backend} PRIVATE ${targets})

@@ -3,9 +3,14 @@
 An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers. It is meant to run chains with a few ms per cosmology on a
 GPU, and to be easy to extend.
 
-**Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for flat ΛCDM with massless neutrinos.
-P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc. On an A100, it takes 10 ms for one cosmology, 24 ms with its gradient (reverse mode only),
-and 16 ms for 64 cosmologies. Not there yet: massive neutrinos, dark energy, CMB spectra, a cosmoprimo engine.
+**Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for a flat universe, with two contents:
+
+- `minimal`: massless neutrinos and a cosmological constant. P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc. On an A100, it takes 10 ms for one
+  cosmology, 24 ms with its gradient (reverse mode only), and 16 ms for 64 cosmologies; this was measured before the solver was generated from the equations.
+- `extended`: massive neutrinos and dark energy with w = w0 + wa (1 - a), which may cross -1. P(k) is within 0.11% of CLASS without its fluid approximation
+  for neutrinos, for 0 < z < 2, up to 3 x 0.2 eV. On 4 CPU threads, the perturbations and their gradient take 2.3 times as long as for `minimal`; not measured on a GPU yet.
+
+Not there yet: CMB spectra, a cosmoprimo engine.
 
 ## Use
 
@@ -21,7 +26,13 @@ jax.vmap(power)({'h': h, 'omega_cdm': omega_cdm})  # arrays of parameters: one c
 jax.jit(jax.value_and_grad(lambda params: power(params).sum()))({'h': 0.67, 'omega_cdm': 0.12})  # also under jax.vmap
 ```
 
-Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS`. The helium fraction `YHe` is one of them: it is not
+```python
+model = Model(content='extended')  # one species of 0.06 eV, and w = -1, unless specified
+solution = model({'m_ncdm': 0.1, 'N_ncdm': 3., 'w0_fld': -0.8, 'wa_fld': -0.7})
+solution.matter_power(0.5), solution.matter_power(0.5, massive_neutrinos=False)  # of matter, and of cdm and baryons
+```
+
+Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS[content]`. The helium fraction `YHe` is one of them: it is not
 computed from nucleosynthesis.
 
 ## Layout
@@ -33,21 +44,27 @@ computed from nucleosynthesis.
 | `ebax/perturbations.py` | coefficients of the equations, phases of the integration, initial conditions, choice of the steps |
 | `ebax/model.py` | the whole calculation, and the power spectrum |
 | `ebax/library.py` | the compiled solvers as JAX functions, with their gradients |
-| `include/ebax/synchronous.h` | perturbation equations, and the linear solve of each set of variables |
-| `include/ebax/linear.h` | products with the matrix of the equations, its transpose and its derivatives, from the terms listed in `synchronous.h` |
+| `include/ebax/synchronous.h` | perturbation equations, as a list of terms |
+| `include/ebax/columns.h` | what the universe contains, and the functions of time that enter the equations |
+| `include/ebax/linear.h`, `solver.h` | generated from the list of terms: products with the matrix of the equations, its transpose and its derivatives; linear solve |
+| `include/ebax/table.h` | interpolation of the functions of time |
 | `include/ebax/integrate.h`, `adjoint.h` | phases of the integration and time stepping, and the gradient of the integration |
 | `include/ebax/recombination.h` | RECFAST 1.5.2 equations, their integration and its gradient |
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
 | `include/ebax/calls.h` | arrays exchanged with JAX |
 | `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above |
+| `tools/neutrino_constants.py` | computes the constants of massive neutrinos in `columns.h` |
 
 ## Method
 
-- The perturbation equations are linear. Each hierarchy of multipoles is a tridiagonal chain, and the chains only talk to each other through
-  four quantities: h', eta', the polarization source and the baryon velocity. A solve eliminates the chains, solves a 4 x 4 system, and
-  substitutes back.
+- The perturbation equations are linear, and declared once, as terms: target, function of time, factor, source. The compiler finds which elements of the
+  matrix are not zero, and generates the solve, the products and their transposes. Each hierarchy of multipoles only couples to its neighbours, and hierarchies
+  talk to each other through a few sums, so that the number of operations is proportional to the number of variables.
 - The set of variables changes during the integration: tight coupling, full hierarchies, neutrino fluid, radiation streaming. The conditions
   are in `perturbations.PhaseSwitches`.
+- Massive neutrinos follow a hierarchy for each of 3 momenta, until today. The fluid approximation of CLASS would save variables, but it changes P(k) by up to 0.08%
+  for 0.06 eV, 0.3% for 3 x 0.1 eV and 0.6% for 3 x 0.2 eV. The hierarchies stop at l = 12, where a damping of the last multipoles absorbs what flows to them, as if they were infinite.
+- Dark energy follows the parameterized post-Friedmann prescription, as in CLASS with `use_ppf`.
 - The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase.
 - Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU.

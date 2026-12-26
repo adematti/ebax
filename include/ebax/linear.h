@@ -1,130 +1,173 @@
 #pragma once
 // Operations on a linear system dy / dln(a) = A y, and their transposes, from one declaration of its terms.
 //
-// A is a sum of constant sparse matrices times functions of time, the rates (see common.h). A system declares its terms in two functions:
-//   sums(term), for a few global quantities that are combinations of the variables: the metric, the polarization source, ...
-//   equations(term), for the derivatives of the variables, from the variables and the sums.
+// A is a sum of constant sparse matrices times functions of time, the rates (see table.h). A system declares its terms in three functions:
+//   sums(term), for a few global quantities that are combinations of the variables and of the sums declared before: the metric, ...
+//   equations(term), for the derivatives of the variables, from the variables and the sums,
+//   outputs(term), for what is kept of the state.
 // term(target, column, factor, source) stands for target += factor * rate[column] * source, and column UNIT for a rate of 1. Sums are numbered after
-// the variables. Loops over terms are unrolled, so that the compiler sees plain arithmetic.
-#include "common.h"
+// the variables, and vectors called extended hold both. The lists of terms are known to the compiler, which sees plain arithmetic.
+#include "table.h"
 
 namespace ebax {
 
-// A vector of variables followed by sums, kept in two arrays.
-template <class System, typename Element>
-struct Extended {
-    Element *variables, *sums;
-    HOSTDEVICE Element &operator[](int index) const {return index < System::SIZE ? variables[index] : sums[index - System::SIZE];}
+struct Term {
+    int target = 0, column = UNIT, source = 0;
+    double factor = 0.;
 };
 
-// UNIT_RATE is false for the derivatives of the rates, which are 0 for the column UNIT. ONLY_SUMS drops the terms whose source is a variable.
-template <class System, bool UNIT_RATE = true, bool ONLY_SUMS = false, typename Real = typename System::Real>
-struct Product {
-    const Real *rate;
-    Extended<System, const Real> y;
-    Extended<System, Real> out;
-    HOSTDEVICE void operator()(int target, int column, Real factor, int source) const {
-        if ((!UNIT_RATE && column == UNIT) || (ONLY_SUMS && source < System::SIZE)) return;
-        out[target] += (column == UNIT ? factor : factor * rate[column]) * y[source];
+struct TermList {
+    Term terms[768];
+    int size = 0;
+    constexpr void operator()(int target, int column, double factor, int source) {
+        terms[size].target = target;
+        terms[size].column = column;
+        terms[size].source = source;
+        terms[size].factor = factor;
+        size++;
     }
 };
 
-template <class System, bool UNIT_RATE = true, bool ONLY_SUMS = false, typename Real = typename System::Real>
-struct TransposedProduct {
-    const Real *rate;
-    Extended<System, const Real> z;
-    Extended<System, Real> out;
-    HOSTDEVICE void operator()(int target, int column, Real factor, int source) const {
-        if ((!UNIT_RATE && column == UNIT) || (ONLY_SUMS && source < System::SIZE)) return;
-        out[source] += (column == UNIT ? factor : factor * rate[column]) * z[target];
-    }
-};
+template <class System> constexpr TermList list_sums() {TermList term; System::sums(term); return term;}
+template <class System> constexpr TermList list_equations() {TermList term; System::equations(term); return term;}
+template <class System> constexpr TermList list_outputs() {TermList term; System::outputs(term); return term;}
+template <class System> struct Sums {static constexpr TermList LIST = list_sums<System>();};
+template <class System> struct Equations {static constexpr TermList LIST = list_equations<System>();};
+template <class System> struct Outputs {static constexpr TermList LIST = list_outputs<System>();};
 
-// Derivatives of z . A y with respect to the rates.
-template <class System, bool ONLY_SUMS = false, typename Real = typename System::Real>
-struct Sensitivity {
-    Extended<System, const Real> y, z;
-    Real *rate_bar;
-    HOSTDEVICE void operator()(int target, int column, Real factor, int source) const {
-        if (column == UNIT || (ONLY_SUMS && source < System::SIZE)) return;
-        rate_bar[column] += factor * z[target] * y[source];
-    }
-};
-
-template <int SIZE, typename Real>
-HOSTDEVICE void set_zero(Real *out) {
-    UNROLL
-    for (int i = 0; i < SIZE; i++) out[i] = Real(0);
+template <int COLUMN, typename Real>
+HOSTDEVICE Real weigh(const Real *rate, double factor) {
+    if constexpr (COLUMN == UNIT) return Real(factor);
+    else return Real(factor) * rate[COLUMN];
 }
 
-// out = A y
+// out += A y
+template <class Terms, typename Real>
+struct Product {
+    const Real *rate, *y;
+    Real *out;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        constexpr Term term = Terms::LIST.terms[INDEX];
+        out[term.target] += weigh<term.column>(rate, term.factor) * y[term.source];
+    }
+};
+
+// out += A^T z. The terms are taken backwards, for sums that depend on others.
+template <class Terms, typename Real>
+struct TransposedProduct {
+    const Real *rate, *z;
+    Real *out;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        constexpr Term term = Terms::LIST.terms[Terms::LIST.size - 1 - INDEX];
+        out[term.source] += weigh<term.column>(rate, term.factor) * z[term.target];
+    }
+};
+
+// rate_bar += d(z . A y) / d(rate)
+template <class Terms, typename Real>
+struct Sensitivity {
+    const Real *y, *z;
+    Real *rate_bar;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        constexpr Term term = Terms::LIST.terms[INDEX];
+        if constexpr (term.column != UNIT) rate_bar[term.column] += Real(term.factor) * z[term.target] * y[term.source];
+    }
+};
+
+// out += (dA / dln(a)) y + A y_slope, where y_slope is the part of the derivative of y due to that of the rates: only the sums have one.
+template <class System, class Terms, typename Real>
+struct Drift {
+    const Real *rate, *slope, *y, *y_slope;
+    Real *out;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        constexpr Term term = Terms::LIST.terms[INDEX];
+        if constexpr (term.column != UNIT) out[term.target] += Real(term.factor) * slope[term.column] * y[term.source];
+        if constexpr (term.source >= System::SIZE) out[term.target] += weigh<term.column>(rate, term.factor) * y_slope[term.source];
+    }
+};
+
+// Its transpose: y_bar and y_slope_bar, from out_bar
+template <class System, class Terms, typename Real>
+struct TransposedDrift {
+    const Real *rate, *slope, *out_bar;
+    Real *y_bar, *y_slope_bar;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        constexpr Term term = Terms::LIST.terms[Terms::LIST.size - 1 - INDEX];
+        if constexpr (term.column != UNIT) y_bar[term.source] += Real(term.factor) * slope[term.column] * out_bar[term.target];
+        if constexpr (term.source >= System::SIZE) y_slope_bar[term.source] += weigh<term.column>(rate, term.factor) * out_bar[term.target];
+    }
+};
+
+template <class Terms, class Operation>
+HOSTDEVICE void for_each_term(const Operation &operation) {repeat<0, Terms::LIST.size>(operation);}
+
+// Sums of the extended vector y, from its variables
+template <class System, typename Real>
+HOSTDEVICE void complete(const Real *rate, Real *y) {
+    set_zero<System::NSUMS>(y + System::SIZE);
+    for_each_term<Sums<System>>(Product<Sums<System>, Real>{rate, y, y});
+}
+
+// Transpose of complete: the derivatives with respect to the sums are moved to the variables
+template <class System, typename Real>
+HOSTDEVICE void complete_adjoint(const Real *rate, Real *y_bar) {
+    for_each_term<Sums<System>>(TransposedProduct<Sums<System>, Real>{rate, y_bar, y_bar});
+}
+
+// out = A y, given the extended vector y
 template <class System, typename Real>
 HOSTDEVICE void derivative(const Real *rate, const Real *y, Real *out) {
-    Real sums[System::NSUMS];
-    set_zero<System::NSUMS>(sums);
     set_zero<System::SIZE>(out);
-    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::equations(Product<System>{rate, {y, sums}, {out, nullptr}});
+    for_each_term<Equations<System>>(Product<Equations<System>, Real>{rate, y, out});
 }
 
-// out = (dA / dln(a)) y, given the derivatives of the rates
+// out = A^T z. out is extended: its sums are derivatives with respect to the sums.
 template <class System, typename Real>
-HOSTDEVICE void drift(const Real *rate, const Real *slope, const Real *y, Real *out) {
-    Real sums[System::NSUMS], sum_slopes[System::NSUMS];
-    set_zero<System::NSUMS>(sums);
-    set_zero<System::NSUMS>(sum_slopes);
+HOSTDEVICE void derivative_transposed(const Real *rate, const Real *z, Real *out) {
+    set_zero<System::NEXTENDED>(out);
+    for_each_term<Equations<System>>(TransposedProduct<Equations<System>, Real>{rate, z, out});
+    complete_adjoint<System>(rate, out);
+}
+
+// rate_bar += d(z . A y) / d(rate), for extended vectors y and z, the sums of z being derivatives with respect to the sums of y
+template <class System, typename Real>
+HOSTDEVICE void add_sensitivity(const Real *y, const Real *z, Real *rate_bar) {
+    for_each_term<Equations<System>>(Sensitivity<Equations<System>, Real>{y, z, rate_bar});
+    for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y, z, rate_bar});
+}
+
+// out = (dA / dln(a)) y, given the extended vector y. y_slope is the derivative of its sums.
+template <class System, typename Real>
+HOSTDEVICE void drift(const Real *rate, const Real *slope, const Real *y, Real *y_slope, Real *out) {
+    set_zero<System::NEXTENDED>(y_slope);
     set_zero<System::SIZE>(out);
-    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::sums(Product<System, false>{slope, {y, nullptr}, {nullptr, sum_slopes}});
-    System::equations(Product<System, false>{slope, {y, sums}, {out, nullptr}});
-    System::equations(Product<System, true, true>{rate, {nullptr, sum_slopes}, {out, nullptr}});
+    for_each_term<Sums<System>>(Drift<System, Sums<System>, Real>{rate, slope, y, y_slope, y_slope});
+    for_each_term<Equations<System>>(Drift<System, Equations<System>, Real>{rate, slope, y, y_slope, out});
 }
 
-// Transpose of derivative: out = A^T z
+// Transpose of drift: y_bar = (dA / dln(a))^T z. y_bar and y_slope_bar are extended.
 template <class System, typename Real>
-HOSTDEVICE void derivative_transposed(const Real *rate, const Real *z, Real *out, Real *sums_bar) {
-    set_zero<System::NSUMS>(sums_bar);
-    set_zero<System::SIZE>(out);
-    System::equations(TransposedProduct<System>{rate, {z, nullptr}, {out, sums_bar}});
-    System::sums(TransposedProduct<System>{rate, {nullptr, sums_bar}, {out, nullptr}});
+HOSTDEVICE void drift_transposed(const Real *rate, const Real *slope, const Real *z, Real *y_bar, Real *y_slope_bar) {
+    set_zero<System::NEXTENDED>(y_bar);
+    set_zero<System::NEXTENDED>(y_slope_bar);
+    for_each_term<Equations<System>>(TransposedDrift<System, Equations<System>, Real>{rate, slope, z, y_bar, y_slope_bar});
+    for_each_term<Sums<System>>(TransposedDrift<System, Sums<System>, Real>{rate, slope, y_slope_bar, y_bar, y_slope_bar});
+    complete_adjoint<System>(rate, y_bar);
 }
 
-// The same, and rate_bar += d(z . A y) / d(rate)
+// Derivatives of z . (dA / dln(a)) y with respect to the rates and to their slopes, after drift and drift_transposed
 template <class System, typename Real>
-HOSTDEVICE void derivative_adjoint(const Real *rate, const Real *y, const Real *z, Real *out, Real *rate_bar) {
-    Real sums[System::NSUMS], sums_bar[System::NSUMS];
-    derivative_transposed<System>(rate, z, out, sums_bar);
-    set_zero<System::NSUMS>(sums);
-    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::equations(Sensitivity<System>{{y, sums}, {z, nullptr}, rate_bar});
-    System::sums(Sensitivity<System>{{y, nullptr}, {nullptr, sums_bar}, rate_bar});
-}
-
-// Transpose of drift: out = (dA / dln(a))^T z
-template <class System, typename Real>
-HOSTDEVICE void drift_transposed(const Real *rate, const Real *slope, const Real *z, Real *out, Real *sums_bar, Real *sum_slopes_bar) {
-    set_zero<System::NSUMS>(sums_bar);
-    set_zero<System::NSUMS>(sum_slopes_bar);
-    set_zero<System::SIZE>(out);
-    System::equations(TransposedProduct<System, false>{slope, {z, nullptr}, {out, sums_bar}});
-    System::equations(TransposedProduct<System, true, true>{rate, {z, nullptr}, {nullptr, sum_slopes_bar}});
-    System::sums(TransposedProduct<System>{rate, {nullptr, sums_bar}, {out, nullptr}});
-    System::sums(TransposedProduct<System, false>{slope, {nullptr, sum_slopes_bar}, {out, nullptr}});
-}
-
-// The same, and the derivatives of z . (dA / dln(a)) y with respect to the rates and to their slopes, added to rate_bar and slope_bar
-template <class System, typename Real>
-HOSTDEVICE void drift_adjoint(const Real *rate, const Real *slope, const Real *y, const Real *z, Real *out, Real *rate_bar, Real *slope_bar) {
-    Real sums[System::NSUMS], sum_slopes[System::NSUMS], sums_bar[System::NSUMS], sum_slopes_bar[System::NSUMS];
-    drift_transposed<System>(rate, slope, z, out, sums_bar, sum_slopes_bar);
-    set_zero<System::NSUMS>(sums);
-    set_zero<System::NSUMS>(sum_slopes);
-    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::sums(Product<System, false>{slope, {y, nullptr}, {nullptr, sum_slopes}});
-    System::equations(Sensitivity<System>{{y, sums}, {z, nullptr}, slope_bar});
-    System::sums(Sensitivity<System>{{y, nullptr}, {nullptr, sum_slopes_bar}, slope_bar});
-    System::equations(Sensitivity<System, true>{{nullptr, sum_slopes}, {z, nullptr}, rate_bar});
-    System::sums(Sensitivity<System>{{y, nullptr}, {nullptr, sums_bar}, rate_bar});
+HOSTDEVICE void add_drift_sensitivity(const Real *y, const Real *y_slope, const Real *z, const Real *y_bar, const Real *y_slope_bar, Real *rate_bar, Real *slope_bar) {
+    for_each_term<Equations<System>>(Sensitivity<Equations<System>, Real>{y, z, slope_bar});
+    for_each_term<Equations<System>>(Sensitivity<Equations<System>, Real>{y_slope, z, rate_bar});
+    for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y, y_slope_bar, slope_bar});
+    for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y_slope, y_slope_bar, rate_bar});
+    for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y, y_bar, rate_bar});
 }
 
 }  // namespace ebax

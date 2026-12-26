@@ -11,20 +11,26 @@ import numpy as np
 from . import library
 from .background import LNA, SPACING, cumulative_integral, interpolate
 
-#: Largest multipoles of the photon temperature, polarization and neutrino hierarchies of the full state, see include/ebax/integrate.h.
-FULL_LMAX = (12, 10, 17)
-NPHASES = 5
+NPHASES = library.cpu.NPHASES
 BEFORE_REIONIZATION = np.searchsorted(LNA, -np.log1p(50.))
 
 
 def coefficients(background, thermodynamics):
-    """Columns listed in include/ebax/common.h, on the grid of ln(a), and their derivatives."""
+    """Columns listed in include/ebax/columns.h, on the grid of ln(a), and their derivatives."""
     aH, opacity = background.aH, thermodynamics.opacity
     cdm, baryon, photon, neutrino = (background.densities[name] for name in ['cdm', 'baryon', 'photon', 'neutrino'])
     drag = 4. * photon / (3. * baryon) * opacity
-    values = jnp.stack([1. / aH, 1. / aH**2, opacity / aH, 1. / (aH * background.tau), thermodynamics.sound_speed2 / aH,
-                        cdm / aH**2, baryon / aH**2, photon / aH**2, neutrino / aH**2,
-                        baryon / aH, photon / aH, neutrino / aH, drag / aH, photon + neutrino, drag], axis=1)
+    columns = [1. / aH, 1. / aH**2, opacity / aH, 1. / (aH * background.tau), thermodynamics.sound_speed2 / aH,
+               cdm / aH**2, baryon / aH**2, photon / aH**2, neutrino / aH**2, baryon / aH, photon / aH, neutrino / aH, drag / aH, photon + neutrino, drag]
+    if background.content == 'extended':
+        massive = background.massive_neutrinos
+        enthalpy = massive.density + massive.pressure
+        inertia = cdm + baryon + 4. / 3. * (photon + neutrino) + massive.density_massless * enthalpy
+        inertia_dark = background.densities['dark_energy'] * (1. + background.equation_of_state)
+        columns += [massive.density_massless / aH**2, massive.density_massless / aH, enthalpy / 2., inertia, inertia_dark, inertia_dark / inertia]
+        velocities = [node / jnp.sqrt(node**2 + massive.mass**2) for node in library.CONTENTS['extended'].MOMENTUM_NODES]
+        columns += [velocity / aH for velocity in velocities] + velocities + [1. / velocity for velocity in velocities]
+    values = jnp.stack(columns, axis=1)
     slopes = jnp.concatenate([values[1:2] - values[0:1], 0.5 * (values[2:] - values[:-2]), values[-1:] - values[-2:-1]]) / SPACING
     return values, slopes
 
@@ -65,15 +71,17 @@ def initial_conditions(k, background, thermodynamics):
     early = slice(BEFORE_REIONIZATION)
     lna = jnp.minimum(interpolate(0.05 / k, background.tau, LNA), interpolate(0.0015, background.aH[early] / thermodynamics.opacity[early], LNA[early]))
     lna = jax.lax.stop_gradient(lna)
+    content = library.CONTENTS[background.content]
     photon, neutrino = background.densities['photon'][0], background.densities['neutrino'][0]
+    if background.massive_neutrinos is not None: neutrino = neutrino + background.densities['massive_neutrino'][0]
     fraction = neutrino / (photon + neutrino)
     ktau = k * interpolate(lna, LNA, background.tau)
     density, velocity = -ktau**2 / 3., -ktau**3 / 36.
-    zero = jnp.zeros_like(k)
-    state = [1. - ktau**2 * (5. + 4. * fraction) / (12. * (15. + 4. * fraction)), 0.75 * density, 0.75 * density, velocity]
-    state += [density, 4. / 3. * velocity] + [zero] * (FULL_LMAX[0] - 1) + [zero] * (FULL_LMAX[1] + 1)
-    state += [density, 4. / 3. * velocity * (23. + 4. * fraction) / (15. + 4. * fraction), 4. * ktau**2 / (45. + 12. * fraction)]
-    return lna, jnp.stack(state + [zero] * (FULL_LMAX[2] - 2), axis=-1)
+    state = {0: 1. - ktau**2 * (5. + 4. * fraction) / (12. * (15. + 4. * fraction)), 1: 0.75 * density, 2: 0.75 * density, 3: velocity,
+             content.PHOTON: density, content.PHOTON + 1: 4. / 3. * velocity}
+    for first in content.NEUTRINOS:  # massless ones, and each momentum of massive ones, which are relativistic at that time
+        state |= {first: density, first + 1: 4. / 3. * velocity * (23. + 4. * fraction) / (15. + 4. * fraction), first + 2: 4. * ktau**2 / (45. + 12. * fraction)}
+    return lna, jnp.stack([state.get(index, jnp.zeros_like(k)) for index in range(content.STATE_SIZE)], axis=-1)
 
 
 class StepGrid:
@@ -83,6 +91,7 @@ class StepGrid:
     when a switch moves past another one in a different cosmology, the phase between them is kept with a length ``MIN_LENGTH`` in ln(a).
     """
     MIN_LENGTH = 0.02
+    MAX_STEP = 0.2  # in ln(a), after tight coupling, for the interpolation between steps
 
     def __init__(self, k, background, thermodynamics, tolerance=1e-4, switches=PhaseSwitches()):
         self.k, self.switches = np.asarray(k, dtype='f8'), switches
@@ -92,8 +101,9 @@ class StepGrid:
         self.active = np.stack([np.ones(len(self.k), dtype=bool), fluid < loose, loose < fluid, np.maximum(loose, fluid) < streaming, streaming < 0.], axis=1)
         start, initial = initial_conditions(self.k, background, thermodynamics)
         bounds = np.asarray(self.phase_bounds(background, thermodynamics))
-        step_ends, self.phase_ends = library.cpu.adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
-                                                                     LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds, tolerance)
+        step_ends, self.phase_ends = library.CONTENTS[background.content].adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
+                                                                                                  LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds, tolerance,
+                                                                                                  self.MAX_STEP)
         steps = np.arange(step_ends.shape[1])
         self.phase = np.sum(steps[None, :, None] >= self.phase_ends[:, None, :], axis=-1)  # of each step, NPHASES after the last one
         begins = np.concatenate([np.asarray(start)[:, None], bounds], axis=1)
@@ -133,7 +143,7 @@ class StepGrid:
 class Perturbations:
     """Density contrasts, for a unit curvature perturbation, at the start of each step and after the last one."""
     lna: jax.Array  # of shape (number of wavenumbers, number of steps + 1)
-    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 2): cdm and baryons
+    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 2 or 3): cdm, baryons, and massive neutrinos relative to their density without mass
     slopes: jax.Array  # derivatives with respect to ln(a)
 
     @classmethod
@@ -142,12 +152,12 @@ class Perturbations:
         values, slopes = (array.astype(library.PRECISIONS[precision]) for array in coefficients(background, thermodynamics))
         start, initial = initial_conditions(grid.k, background, thermodynamics)
         step_ends = grid.step_ends(start, background, thermodynamics)
-        output = library.perturbations(precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
-        output = output.astype(jnp.float64)
-        return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output[..., :2], slopes=output[..., 2:])
+        output = library.perturbations(background.content, precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
+        values, slopes = jnp.split(output.astype(jnp.float64), 2, axis=-1)
+        return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=values, slopes=slopes)
 
     def at(self, lna):
-        """Density contrasts at the given ln(a), with a cubic interpolation between steps, of shape (len(lna), number of wavenumbers, 2)."""
+        """Density contrasts at the given ln(a), with a cubic interpolation between steps, of shape (len(lna), number of wavenumbers, 2 or 3)."""
         def between_steps(target, nodes, values, slopes):
             index = jnp.clip(jnp.searchsorted(nodes, target, side='left', method='scan_unrolled'), 1, len(nodes) - 1)
             step = nodes[index] - nodes[index - 1]

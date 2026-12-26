@@ -4,6 +4,7 @@ import numpy as np
 light = 2.99792458e8
 gravitation = 6.67430e-11
 boltzmann = 1.380649e-23
+electronvolt = 1.602176634e-19
 stefan_boltzmann = 5.670374419e-8
 thomson = 6.6524587321e-29
 hydrogen_mass = 1.67353284e-27

@@ -17,8 +17,14 @@ struct Times {
     double start, spacing;  // of the grid of ln(a)
 };
 
-template <typename Stored>
+template <typename StoredType, class ContentType, int DOUBLE_PHASES>
 struct PerturbationsInputs {
+    using Stored = StoredType;
+    using Content = ContentType;
+    using Integration = Mode<Stored, Content, DOUBLE_PHASES>;
+    using Adjoint = AdjointMode<Stored, Content, DOUBLE_PHASES>;
+    static constexpr int NCOLUMNS = Content::NCOLUMNS, STATE_SIZE = Integration::STATE_SIZE, NOUTPUTS = Integration::NOUTPUTS;
+
     int nbatch, nmodes, max_steps, table_size;
     Times times;
     const double *k, *x_start, *initial, *step_ends;
@@ -30,7 +36,11 @@ struct PerturbationsInputs {
     HOSTDEVICE size_t batch(size_t item) const {return item % nbatch;}
     HOSTDEVICE size_t row(size_t item) const {return batch(item) * nmodes + nmodes - 1 - item / nbatch;}
     HOSTDEVICE size_t table_offset(size_t item) const {return batch(item) * table_size * NCOLUMNS;}
-    HOSTDEVICE Table<Stored> table(size_t item) const {return {values + table_offset(item), slopes + table_offset(item), times.start, times.spacing, table_size};}
+    HOSTDEVICE Integration mode(size_t item) const {
+        const size_t offset = table_offset(item), mode_row = row(item);
+        return {k[mode_row], {values + offset, slopes + offset, times.start, times.spacing, table_size}, x_start[mode_row], step_ends + mode_row * max_steps,
+                phase_ends + mode_row * NPHASES};
+    }
 
     ffi::Error set(Input<double> k_, Input<Stored> values_, Input<Stored> slopes_, Input<double> x_start_, Input<double> initial_, Input<double> step_ends_,
                    Input<int32_t> phase_ends_, Times times_) {
@@ -57,21 +67,19 @@ struct PerturbationsInputs {
     }
 };
 
-template <typename Stored>
+template <class Inputs>
 struct PerturbationsCall {
-    PerturbationsInputs<Stored> inputs;
+    using Stored = typename Inputs::Stored;
+    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, NOUTPUTS = Inputs::NOUTPUTS;
+    Inputs inputs;
     Stored *output;
     double *trajectory;  // may have no element, when the gradient is not needed
 
     HOSTDEVICE size_t size() const {return inputs.size();}
 
-    template <int DOUBLE_PHASES>
     HOSTDEVICE void run(size_t item) const {
-        const size_t row = inputs.row(item);
-        integrate_mode<DOUBLE_PHASES>(inputs.k[row], inputs.table(item), inputs.x_start[row], inputs.initial + row * STATE_SIZE,
-                                      inputs.step_ends + row * inputs.max_steps, inputs.phase_ends + row * NPHASES,
-                                      output + row * (inputs.max_steps + 1) * NOUTPUTS,
-                                      trajectory == nullptr ? nullptr : trajectory + row * (inputs.max_steps + 1) * STATE_SIZE);
+        const size_t row = inputs.row(item), first = row * (inputs.max_steps + 1);
+        inputs.mode(item).integrate(inputs.initial + row * STATE_SIZE, output + first * NOUTPUTS, trajectory == nullptr ? nullptr : trajectory + first * STATE_SIZE);
     }
 
     ffi::Error set(Output<Stored> output_, Output<double> trajectory_) {
@@ -84,9 +92,11 @@ struct PerturbationsCall {
     }
 };
 
-template <typename Stored>
+template <class Inputs>
 struct PerturbationsAdjointCall {
-    PerturbationsInputs<Stored> inputs;
+    using Stored = typename Inputs::Stored;
+    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, NOUTPUTS = Inputs::NOUTPUTS;
+    Inputs inputs;
     const double *trajectory;
     const Stored *output_bar;
     Stored *values_bar, *slopes_bar;
@@ -94,24 +104,22 @@ struct PerturbationsAdjointCall {
 
     HOSTDEVICE size_t size() const {return inputs.size();}
 
-    HOSTDEVICE AdjointMode<Stored> mode(size_t item) const {
-        const size_t row = inputs.row(item), offset = inputs.table_offset(item), first = row * (inputs.max_steps + 1);
-        return {inputs.k[row], inputs.table(item), inputs.x_start[row], inputs.step_ends + row * inputs.max_steps, inputs.phase_ends + row * NPHASES,
-                trajectory + first * STATE_SIZE, output_bar + first * NOUTPUTS, values_bar + offset, slopes_bar + offset, trajectory_bar + first * STATE_SIZE};
+    HOSTDEVICE typename Inputs::Adjoint mode(size_t item) const {
+        const size_t offset = inputs.table_offset(item), first = inputs.row(item) * (inputs.max_steps + 1);
+        return {inputs.mode(item), trajectory + first * STATE_SIZE, output_bar + first * NOUTPUTS, values_bar + offset, slopes_bar + offset, trajectory_bar + first * STATE_SIZE};
     }
 
-    template <bool WITH_TABLE, int DOUBLE_PHASES>
-    HOSTDEVICE void run(size_t item) const {mode(item).template run<WITH_TABLE, DOUBLE_PHASES>(initial_bar + inputs.row(item) * STATE_SIZE);}
+    template <bool WITH_TABLE>
+    HOSTDEVICE void run(size_t item) const {mode(item).template run<WITH_TABLE>(initial_bar + inputs.row(item) * STATE_SIZE);}
 
     // Second pass: each step. Threads next to each other do the same step of different wavenumbers.
     HOSTDEVICE size_t steps_size() const {return size() * inputs.max_steps;}
 
-    template <int DOUBLE_PHASES>
-    HOSTDEVICE void run_step(size_t item) const {mode(item % size()).template run_step<DOUBLE_PHASES>(item / size());}
+    HOSTDEVICE void run_step(size_t item) const {mode(item % size()).run_step(item / size());}
 
     ffi::Error set(Input<double> trajectory_, Input<Stored> output_bar_, Output<Stored> values_bar_, Output<Stored> slopes_bar_, Output<double> initial_bar_,
                    Output<double> trajectory_bar_) {
-        const size_t nrows = size() * (inputs.max_steps + 1), table_size = (size_t) inputs.nbatch * inputs.table_size * NCOLUMNS;
+        const size_t nrows = size() * (inputs.max_steps + 1), table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOLUMNS;
         if (trajectory_.element_count() != nrows * STATE_SIZE || output_bar_.element_count() != nrows * NOUTPUTS || values_bar_->element_count() != table_size
             || slopes_bar_->element_count() != table_size || initial_bar_->element_count() != size() * STATE_SIZE || trajectory_bar_->element_count() != nrows * STATE_SIZE)
             return ffi::Error::InvalidArgument("unexpected size of the output");
@@ -216,21 +224,21 @@ struct RecombinationAdjointCall {
 };
 
 // Checks the arrays, then runs the loop of the backend.
-template <typename Stored, class Launch>
+template <class Inputs, typename Stored = typename Inputs::Stored, class Launch>
 ffi::Error call_perturbations(Input<double> k, Input<Stored> values, Input<Stored> slopes, Input<double> x_start, Input<double> initial, Input<double> step_ends,
                               Input<int32_t> phase_ends, Output<Stored> output, Output<double> trajectory, double start, double spacing, Launch launch) {
-    PerturbationsCall<Stored> call;
+    PerturbationsCall<Inputs> call;
     ffi::Error error = call.inputs.set(k, values, slopes, x_start, initial, step_ends, phase_ends, {start, spacing});
     if (error.success()) error = call.set(output, trajectory);
     return error.success() ? launch(call) : error;
 }
 
-template <typename Stored, class Launch>
+template <class Inputs, typename Stored = typename Inputs::Stored, class Launch>
 ffi::Error call_perturbations_adjoint(Input<double> k, Input<Stored> values, Input<Stored> slopes, Input<double> x_start, Input<double> initial,
                                       Input<double> step_ends, Input<int32_t> phase_ends, Input<double> trajectory, Input<Stored> output_bar,
                                       Output<Stored> values_bar, Output<Stored> slopes_bar, Output<double> initial_bar, Output<double> trajectory_bar,
                                       double start, double spacing, Launch launch) {
-    PerturbationsAdjointCall<Stored> call;
+    PerturbationsAdjointCall<Inputs> call;
     ffi::Error error = call.inputs.set(k, values, slopes, x_start, initial, step_ends, phase_ends, {start, spacing});
     if (error.success()) error = call.set(trajectory, output_bar, values_bar, slopes_bar, initial_bar, trajectory_bar);
     return error.success() ? launch(call) : error;
@@ -253,18 +261,20 @@ ffi::Error call_recombination_adjoint(Input<double> parameters, Input<double> aH
     return error.success() ? launch(call) : error;
 }
 
-// The files of the perturbations are compiled once for each precision, with EBAX_DOUBLE = 0 or 1. The standard precision is double in the first phase,
-// tight coupling, and single in the others.
-#ifdef EBAX_DOUBLE
+// The files of the perturbations are compiled once for each content of the universe, a struct of columns.h, and each precision. The standard precision is double
+// in the first phase, tight coupling, and single in the others.
+#ifdef EBAX_CONTENT
+#define EBAX_JOIN(NAME, SUFFIX) ebax_##NAME##_##SUFFIX
+#define EBAX_EXPAND(NAME, SUFFIX) EBAX_JOIN(NAME, SUFFIX)
+#define EBAX_NAME(NAME) EBAX_EXPAND(NAME, EBAX_SUFFIX)
 #if EBAX_DOUBLE
 using Stored = double;
 constexpr int DOUBLE_PHASES = 0;
-#define EBAX_NAME(NAME) ebax_##NAME##_double
 #else
 using Stored = float;
 constexpr int DOUBLE_PHASES = 1;
-#define EBAX_NAME(NAME) ebax_##NAME##_standard
 #endif
+using Inputs = PerturbationsInputs<Stored, EBAX_CONTENT, DOUBLE_PHASES>;
 #endif
 
 }  // namespace ebax

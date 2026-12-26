@@ -4,7 +4,9 @@
 #include "xla/ffi/api/ffi.h"
 
 #define EBAX_FOR_EACH_HANDLER(DO) \
-    DO(perturbations_standard) DO(perturbations_double) DO(perturbations_adjoint_standard) DO(perturbations_adjoint_double) DO(recombination) DO(recombination_adjoint)
+    DO(perturbations_minimal_standard) DO(perturbations_minimal_double) DO(perturbations_adjoint_minimal_standard) DO(perturbations_adjoint_minimal_double) \
+    DO(perturbations_extended_standard) DO(perturbations_extended_double) DO(perturbations_adjoint_extended_standard) DO(perturbations_adjoint_extended_double) \
+    DO(recombination) DO(recombination_adjoint)
 
 #define EBAX_DECLARE(NAME) XLA_FFI_DECLARE_HANDLER_SYMBOL(ebax_##NAME);
 EBAX_FOR_EACH_HANDLER(EBAX_DECLARE)
