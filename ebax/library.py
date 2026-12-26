@@ -66,8 +66,8 @@ def _perturbations_forward(precision, *args):
 def _perturbations_backward(precision, residuals, output_bar):
     args, trajectory = residuals
     values, initial = args[1], args[4]
-    outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype)]
-    values_bar, slopes_bar, initial_bar = _call(f'perturbations_adjoint_{precision}', outputs, *args, trajectory, output_bar)
+    outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype), (trajectory.shape, trajectory.dtype)]
+    values_bar, slopes_bar, initial_bar, _ = _call(f'perturbations_adjoint_{precision}', outputs, *args, trajectory, output_bar)
     return None, values_bar, slopes_bar, None, initial_bar, None, None
 
 

@@ -26,16 +26,8 @@ ffi::Error launch(cudaStream_t stream, size_t size, int threads_per_block, Work 
 template <typename Element>
 void clear(cudaStream_t stream, Output<Element> output) {cudaMemsetAsync(output->typed_data(), 0, output->element_count() * sizeof(Element), stream);}
 
-// One thread per wavenumber. The number of threads per block is the fastest on an A100.
-template <int DOUBLE_PHASES, class Call>
-struct WavenumberWork {
-    Call call;
-    __device__ __forceinline__ void operator()(size_t item) const {call.template run<DOUBLE_PHASES>(item);}
-};
-
-template <int DOUBLE_PHASES, class Call>
-ffi::Error launch_wavenumbers(cudaStream_t stream, const Call &call) {
-    return launch(stream, call.size(), call.inputs.nbatch > 1 ? 32 : 8, WavenumberWork<DOUBLE_PHASES, Call>{call});
-}
+// Threads per block of the kernels with one thread per wavenumber: the fastest on an A100.
+template <class Call>
+int wavenumbers_per_block(const Call &call) {return call.inputs.nbatch > 1 ? 32 : 8;}
 
 }  // namespace ebax

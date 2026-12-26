@@ -1,6 +1,6 @@
 #pragma once
 // Rodas5P (Steinebach 2023, BIT 63:27), a linearly implicit method of order 5 with 8 stages, in the form that needs no product
-// with the Jacobian matrix. Stages 7 and 8 reuse the state of the previous stage: u += k6, then u += k7.
+// with the Jacobian matrix.
 #include "common.h"
 
 namespace ebax {
@@ -9,17 +9,19 @@ namespace rodas5p {
 constexpr int NSTAGES = 8;
 constexpr double GAMMA = 0.21193756319429014;
 
-// Weight of stage r in the state at which stage s is evaluated.
+// Weight of stage r in the state at which stage s is evaluated, and in the state at the end of the step for s = END.
+constexpr int END = NSTAGES;
 HOSTDEVICE constexpr double state_weight(int s, int r) {
-    constexpr double weights[8][8] = {
+    constexpr double weights[9][8] = {
         {0., 0., 0., 0., 0., 0., 0., 0.},
         {3.0, 0., 0., 0., 0., 0., 0., 0.},
         {2.849394379747939, 0.45842242204463923, 0., 0., 0., 0., 0., 0.},
         {-6.954028509809101, 2.489845061869568, -10.358996098473584, 0., 0., 0., 0., 0.},
         {2.8029986275628964, 0.5072464736228206, -0.3988312541770524, -0.04721187230404641, 0., 0., 0., 0.},
         {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256, 0.030198172008377946, 0., 0., 0.},
-        {0., 0., 0., 0., 0., 0., 0., 0.},
-        {0., 0., 0., 0., 0., 0., 0., 0.}};
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256, 0.030198172008377946, 1., 0., 0.},
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256, 0.030198172008377946, 1., 1., 0.},
+        {-7.502846399306121, 2.561846144803919, -11.627539656261098, -0.18268767659942256, 0.030198172008377946, 1., 1., 1.}};
     return weights[s][r];
 }
 
@@ -37,7 +39,9 @@ HOSTDEVICE constexpr double stage_weight(int s, int r) {
     return weights[s][r];
 }
 
-// Position of stage s within the step.
+// Position of stage s within the step. Stages 6 and 7 are at the same time as stage 5.
+constexpr int NTIMES = 6;
+HOSTDEVICE constexpr int time_index(int s) {return s < NTIMES ? s : NTIMES - 1;}
 HOSTDEVICE constexpr double stage_time(int s) {
     constexpr double times[8] = {0., 0.6358126895828704, 0.4095798393397535, 0.9769306725060716, 0.4288403609558664, 1., 1., 1.};
     return times[s];

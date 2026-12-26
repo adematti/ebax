@@ -4,19 +4,25 @@
 #ifdef __CUDACC__
 #define HOSTDEVICE __host__ __device__ __forceinline__
 #define HOSTDEVICE_CALL __host__ __device__ __noinline__  // for large functions called from several places
-#define HOSTDEVICE_STAGE HOSTDEVICE  // for the stages of a step: separate functions on the CPU, which would otherwise take minutes to compile
 #else
 #define HOSTDEVICE inline __attribute__((always_inline))
 #define HOSTDEVICE_CALL inline
-#define HOSTDEVICE_STAGE __attribute__((noinline))
 #endif
 
+// UNROLL is for loops whose body simplifies when the index is known. ELEMENTWISE is for the same operation on each variable. UNROLL_STAGES is for the
+// loops over the stages of a step: unrolled on a GPU, where the arrays then become registers, but not on a CPU.
 #if defined(__CUDA_ARCH__)
 #define UNROLL _Pragma("unroll")
+#define ELEMENTWISE _Pragma("unroll")
+#define UNROLL_STAGES _Pragma("unroll")
 #elif defined(__CUDACC__)  // host pass of nvcc, whose code is not used
 #define UNROLL
+#define ELEMENTWISE
+#define UNROLL_STAGES
 #else
 #define UNROLL _Pragma("GCC unroll 64")
+#define ELEMENTWISE _Pragma("omp simd")
+#define UNROLL_STAGES _Pragma("GCC unroll 1")
 #endif
 
 namespace ebax {

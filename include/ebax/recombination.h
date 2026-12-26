@@ -123,7 +123,7 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     out[HELIUM] = -(singlet + triplet) * inverse_hubble;
 }
 
-constexpr int NTIMES = 6;  // stages 6 and 7 are at the same time as stage 5
+using rodas5p::NTIMES;
 
 // Hubble rate in 1/s at the time of each stage of a step, and its derivative with respect to ln(a) at the start.
 template <typename Number>
@@ -193,9 +193,9 @@ HOSTDEVICE void evaluate_stage(const Parameters<Number> &parameters, const Hubbl
                 for (int r = 0; r < STAGE; r++) sum = sum + rodas5p::state_weight(STAGE, r) * work.stages[i][r];
                 work.u[i] = sum;
             }
-            else work.u[i] = work.u[i] + work.stages[i][STAGE - 1];
+            else work.u[i] = work.u[i] + work.stages[i][STAGE - 1];  // the weights are those of the previous stage, and 1
         }
-        derivative(parameters, with_helium, Number(x + rodas5p::stage_time(STAGE) * step), hubble.values[STAGE < NTIMES ? STAGE : NTIMES - 1], work.u, rhs);
+        derivative(parameters, with_helium, Number(x + rodas5p::stage_time(STAGE) * step), hubble.values[rodas5p::time_index(STAGE)], work.u, rhs);
     }
     UNROLL
     for (int i = 0; i < NVARIABLES; i++) {

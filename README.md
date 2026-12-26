@@ -4,9 +4,8 @@ An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers. It is mea
 GPU, and to be easy to extend.
 
 **Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for flat ΛCDM with massless neutrinos.
-P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc, in 9 ms for one
-cosmology and 14 ms for 64 on an A100. Gradients work, in reverse mode only. Not there yet: massive neutrinos, dark energy, CMB
-spectra, a cosmoprimo engine.
+P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc. On an A100, it takes 10 ms for one cosmology, 24 ms with its gradient (reverse mode only),
+and 16 ms for 64 cosmologies. Not there yet: massive neutrinos, dark energy, CMB spectra, a cosmoprimo engine.
 
 ## Use
 

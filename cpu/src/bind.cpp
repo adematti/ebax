@@ -49,14 +49,14 @@ static void adapt_phase(double k, const Table<double> &table, double end, double
     load_state<System>(full, y);
     while (x < end - 1e-12) {
         const double used = std::min(controller.step, end - x);
-        take_step(table, wavenumber, x, used, y, work);
+        prepare_step(table, wavenumber, x, used, work);
+        take_step(used, y, work);
         double error = 0.;
         for (int i = 0; i < System::SIZE; i++) {
-            const double updated = work.u[i] + work.stages[i][7];
-            error += std::pow(work.stages[i][7] / (tolerance * (1. + std::max(std::abs(y[i]), std::abs(updated)))), 2);
+            error += std::pow(work.stages[7][i] / (tolerance * (1. + std::max(std::abs(y[i]), std::abs(work.end[i])))), 2);
         }
         if (controller.accept(std::sqrt(error / System::SIZE), used)) {
-            for (int i = 0; i < System::SIZE; i++) y[i] = work.u[i] + work.stages[i][7];
+            for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
             x += used;
             step_ends.push_back(x);
         }

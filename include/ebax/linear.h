@@ -80,35 +80,47 @@ HOSTDEVICE void drift(const Real *rate, const Real *slope, const Real *y, Real *
     System::equations(Product<System, true, true>{rate, {nullptr, sum_slopes}, {out, nullptr}});
 }
 
-// Transpose of derivative: out = A^T z, and rate_bar += d(z . A y) / d(rate)
+// Transpose of derivative: out = A^T z
+template <class System, typename Real>
+HOSTDEVICE void derivative_transposed(const Real *rate, const Real *z, Real *out, Real *sums_bar) {
+    set_zero<System::NSUMS>(sums_bar);
+    set_zero<System::SIZE>(out);
+    System::equations(TransposedProduct<System>{rate, {z, nullptr}, {out, sums_bar}});
+    System::sums(TransposedProduct<System>{rate, {nullptr, sums_bar}, {out, nullptr}});
+}
+
+// The same, and rate_bar += d(z . A y) / d(rate)
 template <class System, typename Real>
 HOSTDEVICE void derivative_adjoint(const Real *rate, const Real *y, const Real *z, Real *out, Real *rate_bar) {
     Real sums[System::NSUMS], sums_bar[System::NSUMS];
+    derivative_transposed<System>(rate, z, out, sums_bar);
     set_zero<System::NSUMS>(sums);
-    set_zero<System::NSUMS>(sums_bar);
-    set_zero<System::SIZE>(out);
     System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::equations(TransposedProduct<System>{rate, {z, nullptr}, {out, sums_bar}});
-    System::sums(TransposedProduct<System>{rate, {nullptr, sums_bar}, {out, nullptr}});
     System::equations(Sensitivity<System>{{y, sums}, {z, nullptr}, rate_bar});
     System::sums(Sensitivity<System>{{y, nullptr}, {nullptr, sums_bar}, rate_bar});
 }
 
-// Transpose of drift: out = (dA / dln(a))^T z, and the same derivatives as above with respect to the rates and to their slopes
+// Transpose of drift: out = (dA / dln(a))^T z
 template <class System, typename Real>
-HOSTDEVICE void drift_adjoint(const Real *rate, const Real *slope, const Real *y, const Real *z, Real *out, Real *rate_bar, Real *slope_bar) {
-    Real sums[System::NSUMS], sum_slopes[System::NSUMS], sums_bar[System::NSUMS], sum_slopes_bar[System::NSUMS];
-    set_zero<System::NSUMS>(sums);
-    set_zero<System::NSUMS>(sum_slopes);
+HOSTDEVICE void drift_transposed(const Real *rate, const Real *slope, const Real *z, Real *out, Real *sums_bar, Real *sum_slopes_bar) {
     set_zero<System::NSUMS>(sums_bar);
     set_zero<System::NSUMS>(sum_slopes_bar);
     set_zero<System::SIZE>(out);
-    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
-    System::sums(Product<System, false>{slope, {y, nullptr}, {nullptr, sum_slopes}});
     System::equations(TransposedProduct<System, false>{slope, {z, nullptr}, {out, sums_bar}});
     System::equations(TransposedProduct<System, true, true>{rate, {z, nullptr}, {nullptr, sum_slopes_bar}});
     System::sums(TransposedProduct<System>{rate, {nullptr, sums_bar}, {out, nullptr}});
     System::sums(TransposedProduct<System, false>{slope, {nullptr, sum_slopes_bar}, {out, nullptr}});
+}
+
+// The same, and the derivatives of z . (dA / dln(a)) y with respect to the rates and to their slopes, added to rate_bar and slope_bar
+template <class System, typename Real>
+HOSTDEVICE void drift_adjoint(const Real *rate, const Real *slope, const Real *y, const Real *z, Real *out, Real *rate_bar, Real *slope_bar) {
+    Real sums[System::NSUMS], sum_slopes[System::NSUMS], sums_bar[System::NSUMS], sum_slopes_bar[System::NSUMS];
+    drift_transposed<System>(rate, slope, z, out, sums_bar, sum_slopes_bar);
+    set_zero<System::NSUMS>(sums);
+    set_zero<System::NSUMS>(sum_slopes);
+    System::sums(Product<System>{rate, {y, nullptr}, {nullptr, sums}});
+    System::sums(Product<System, false>{slope, {y, nullptr}, {nullptr, sum_slopes}});
     System::equations(Sensitivity<System>{{y, sums}, {z, nullptr}, slope_bar});
     System::sums(Sensitivity<System>{{y, nullptr}, {nullptr, sum_slopes_bar}, slope_bar});
     System::equations(Sensitivity<System, true>{{nullptr, sum_slopes}, {z, nullptr}, rate_bar});

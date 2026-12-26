@@ -48,65 +48,62 @@ HOSTDEVICE void store_state(const Real *y, double *full) {
 }
 
 // Work arrays of a step. The state at each stage is only kept for the adjoint.
-template <class SystemType, bool KEEP_STATES = false>
+template <class System, bool KEEP_STATES = false>
 struct Workspace {
-    using System = SystemType;
     using Real = typename System::Real;
-    static constexpr int NTIMES = 6;  // stages 6 and 7 are at the same time as stage 5
-    Real u[System::SIZE], rhs[System::SIZE], z[System::SIZE], drift[System::SIZE], stages[System::SIZE][rodas5p::NSTAGES];
-    Real states[KEEP_STATES ? System::SIZE : 1][rodas5p::NSTAGES];
-    Real rates[NTIMES][NCOLUMNS], slopes[NCOLUMNS];
+    Real stages[rodas5p::NSTAGES][System::SIZE], states[KEEP_STATES ? rodas5p::NSTAGES : 1][System::SIZE], end[System::SIZE];
+    Real rates[rodas5p::NTIMES][NCOLUMNS], slopes[NCOLUMNS], drift[System::SIZE];
     typename System::Factor factor;
-
-    HOSTDEVICE static constexpr int time_index(int stage) {return stage < NTIMES ? stage : NTIMES - 1;}
 };
 
-template <int STAGE, class System, bool KEEP_STATES, typename Real>
-HOSTDEVICE_STAGE void evaluate_stage(Real step, const Real *y, Workspace<System, KEEP_STATES> &work) {
-    constexpr int SIZE = System::SIZE;
-    UNROLL
-    for (int i = 0; i < SIZE; i++) {
-        if constexpr (STAGE < 6) {
-            Real sum = y[i];
-            UNROLL
-            for (int r = 0; r < STAGE; r++) sum += Real(rodas5p::state_weight(STAGE, r)) * work.stages[i][r];
-            work.u[i] = sum;
-        }
-        else work.u[i] += work.stages[i][STAGE - 1];
-        if constexpr (KEEP_STATES) work.states[i][STAGE] = work.u[i];
-    }
-    derivative<System>(work.rates[work.time_index(STAGE)], work.u, work.rhs);
-    const Real inverse_step = Real(1) / step;
-    UNROLL
-    for (int i = 0; i < SIZE; i++) {
-        Real sum = Real(0);
-        UNROLL
-        for (int r = 0; r < STAGE; r++) sum += Real(rodas5p::stage_weight(STAGE, r)) * work.stages[i][r];
-        work.rhs[i] += inverse_step * sum;
-        if constexpr (STAGE < 5) work.rhs[i] += step * Real(rodas5p::drift_weight(STAGE)) * work.drift[i];
-    }
-    System::solve(work.rates[0], work.factor, work.rhs, work.z);
-    UNROLL
-    for (int i = 0; i < SIZE; i++) work.stages[i][STAGE] = work.z[i];
+// Everything in a step from x to x + step that does not depend on the state.
+template <class System, bool KEEP_STATES, typename Real, typename Stored>
+HOSTDEVICE void prepare_step(const Table<Stored> &table, const Wavenumber<Real> &wavenumber, double x, double step, Workspace<System, KEEP_STATES> &work) {
+    using namespace rodas5p;
+    interpolate(table.slopes, table, wavenumber, x, work.slopes);
+    UNROLL_STAGES
+    for (int time = 0; time < NTIMES; time++) interpolate(table.values, table, wavenumber, x + stage_time(time) * step, work.rates[time]);
+    System::factorize(work.rates[0], Real(1) / (Real(step) * Real(GAMMA)), work.factor);
 }
 
-// One step from x to x + step. The new state is u + stages[7], and stages[7] estimates the error.
-template <class System, bool KEEP_STATES, typename Real, typename Stored>
-HOSTDEVICE void take_step(const Table<Stored> &table, const Wavenumber<Real> &wavenumber, double x, double step, const Real *y, Workspace<System, KEEP_STATES> &work) {
-    interpolate(table.slopes, table, wavenumber, x, work.slopes);
-    UNROLL
-    for (int time = 0; time < work.NTIMES; time++) interpolate(table.values, table, wavenumber, x + rodas5p::stage_time(time) * step, work.rates[time]);
-    const Real real_step = (Real) step;
+// One step, after prepare_step. The new state is work.end, and the last stage estimates its error.
+template <class System, bool KEEP_STATES, typename Real>
+HOSTDEVICE void take_step(Real step, const Real *y, Workspace<System, KEEP_STATES> &work) {
+    using namespace rodas5p;
+    constexpr int SIZE = System::SIZE;
+    const Real inverse_step = Real(1) / step;
     drift<System>(work.rates[0], work.slopes, y, work.drift);
-    System::factorize(work.rates[0], Real(1) / (real_step * Real(rodas5p::GAMMA)), work.factor);
-    evaluate_stage<0>(real_step, y, work);
-    evaluate_stage<1>(real_step, y, work);
-    evaluate_stage<2>(real_step, y, work);
-    evaluate_stage<3>(real_step, y, work);
-    evaluate_stage<4>(real_step, y, work);
-    evaluate_stage<5>(real_step, y, work);
-    evaluate_stage<6>(real_step, y, work);
-    evaluate_stage<7>(real_step, y, work);
+    Real u[SIZE], rhs[SIZE], slope[SIZE];
+    UNROLL_STAGES
+    for (int stage = 0; stage <= NSTAGES; stage++) {
+        ELEMENTWISE
+        for (int i = 0; i < SIZE; i++) {
+            u[i] = y[i];
+            rhs[i] = Real(0);
+        }
+        UNROLL_STAGES
+        for (int previous = 0; previous < stage; previous++) {
+            const Real in_state = Real(state_weight(stage, previous)), in_rhs = stage < NSTAGES ? Real(stage_weight(stage < NSTAGES ? stage : 0, previous)) : Real(0);
+            const Real *values = work.stages[previous];
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) {
+                u[i] += in_state * values[i];
+                rhs[i] += in_rhs * values[i];
+            }
+        }
+        if (stage == END) break;
+        derivative<System>(work.rates[time_index(stage)], u, slope);
+        const Real in_drift = step * Real(drift_weight(stage));
+        ELEMENTWISE
+        for (int i = 0; i < SIZE; i++) rhs[i] = inverse_step * rhs[i] + slope[i] + in_drift * work.drift[i];
+        if constexpr (KEEP_STATES) {
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) work.states[stage][i] = u[i];
+        }
+        System::solve(work.rates[0], work.factor, rhs, work.stages[stage]);
+    }
+    ELEMENTWISE
+    for (int i = 0; i < SIZE; i++) work.end[i] = u[i];
 }
 
 // What is kept of the state y: delta_cdm, delta_baryon and their derivatives with respect to ln(a).
@@ -136,10 +133,11 @@ HOSTDEVICE void integrate_phase(double k, const Table<Stored> &table, const doub
             UNROLL
             for (int i = 0; i < System::SIZE; i++) trajectory[istep * STATE_SIZE + i] = y[i];
         }
-        take_step(table, wavenumber, x, end - x, y, work);
+        prepare_step(table, wavenumber, x, end - x, work);
+        take_step(Real(end - x), y, work);
         observe<System>(work.rates[0], y, output + istep * NOUTPUTS);
         UNROLL
-        for (int i = 0; i < System::SIZE; i++) y[i] = work.u[i] + work.stages[i][rodas5p::NSTAGES - 1];
+        for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
         x = end;
     }
     store_state<System>(y, full);
