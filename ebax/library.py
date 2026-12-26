@@ -32,6 +32,36 @@ def _call(name, outputs, *args):
     return jax.ffi.ffi_call(f'ebax_{name}', outputs, vmap_method='broadcast_all')(*args, start=np.float64(LNA[0]), spacing=np.float64(SPACING))
 
 
+def _forward_mode(output, *tangents):
+    """Tangent of a solver's output on the host: 0 if its inputs do not vary, the only case in which it is known."""
+    if any(np.any(tangent) for tangent in tangents):
+        raise NotImplementedError('the solvers of ebax only have reverse-mode derivatives: use jax.grad or jax.vjp, not jax.jvp or jax.jacfwd')
+    return np.zeros_like(output)
+
+
+def _output_tangent(adjoint, output, *tangents):
+    """Tangent of ``output``, as a linear function of ``tangents``, of which only the transpose is known: ``adjoint``, from the gradient with respect to the
+    output to those with respect to the inputs.
+
+    It is given to JAX as the last part of the solution of a linear system, (tangents, output_tangent), as JAX can transpose and batch these in any order.
+    A ``jax.custom_vjp`` cannot be batched inside a gradient, as in ``jax.grad(lambda x: jax.vmap(function)(x).sum())``.
+    """
+    # JAX needs each part of the right-hand side to depend on the tangents, even when some inputs do not vary: 0 times their sum is added
+    total = sum(jnp.sum(tangent) for tangent in tangents)
+    zeros = lambda array: 0. * jnp.broadcast_to(total, array.shape).astype(array.dtype)
+    right_side = [tangent + zeros(tangent) for tangent in tangents], zeros(output)
+
+    def solve(_, right_side):
+        tangents, zero = right_side
+        return tangents, jax.pure_callback(_forward_mode, zero, zero, *tangents, vmap_method='broadcast_all')
+
+    def transpose_solve(_, right_side):
+        tangents_bar, output_bar = right_side
+        return [bar + contribution for bar, contribution in zip(tangents_bar, adjoint(output_bar))], output_bar
+
+    return jax.lax.custom_linear_solve(lambda solution: solution, right_side, solve, transpose_solve)[1]
+
+
 def _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
     nmodes, max_steps = step_ends.shape
     # a trajectory without rows is not recorded
@@ -40,7 +70,7 @@ def _perturbations(content, precision, k, values, slopes, start, initial, step_e
     return _call(f'perturbations_{content}_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(0, 1))
+@partial(jax.custom_jvp, nondiff_argnums=(0, 1))
 def perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends):
     """Integrate the perturbations of each wavenumber.
 
@@ -62,23 +92,19 @@ def perturbations(content, precision, k, values, slopes, start, initial, step_en
     return _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
 
 
-def _perturbations_forward(content, precision, *args):
+@perturbations.defjvp
+def _perturbations_jvp(content, precision, args, tangents):
     output, trajectory = _perturbations(content, precision, *args, record=True)
-    return output, (args, trajectory)
-
-
-def _perturbations_backward(content, precision, residuals, output_bar):
-    args, trajectory = residuals
     values, initial = args[1], args[4]
-    outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype), (trajectory.shape, trajectory.dtype)]
-    values_bar, slopes_bar, initial_bar, _ = _call(f'perturbations_adjoint_{content}_{precision}', outputs, *args, trajectory, output_bar)
-    return None, values_bar, slopes_bar, None, initial_bar, None, None
+
+    def adjoint(output_bar):
+        outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype), (trajectory.shape, trajectory.dtype)]
+        return _call(f'perturbations_adjoint_{content}_{precision}', outputs, *args, trajectory, output_bar)[:3]
+
+    return output, _output_tangent(adjoint, output, tangents[1], tangents[2], tangents[4])
 
 
-perturbations.defvjp(_perturbations_forward, _perturbations_backward)
-
-
-@jax.custom_vjp
+@jax.custom_jvp
 def recombination(parameters, aH, steps):
     """Integrate the recombination history.
 
@@ -96,17 +122,14 @@ def recombination(parameters, aH, steps):
     return _call('recombination', [((len(steps), RECOMBINATION_NOUTPUTS), jnp.float64)], parameters, aH, steps)[0]
 
 
-def _recombination_forward(*args):
+@recombination.defjvp
+def _recombination_jvp(args, tangents):
+    parameters, aH, steps = args
     history = recombination(*args)
-    return history, (args, history)
 
+    def adjoint(history_bar):
+        jacobians = (len(steps) - 1, RECOMBINATION_NOUTPUTS, RECOMBINATION_NINPUTS)  # work array
+        outputs = [(parameters.shape, jnp.float64), (aH.shape, jnp.float64), (jacobians, jnp.float64)]
+        return _call('recombination_adjoint', outputs, *args, history, history_bar)[:2]
 
-def _recombination_backward(residuals, history_bar):
-    (parameters, aH, steps), history = residuals
-    jacobians = (len(steps) - 1, RECOMBINATION_NOUTPUTS, RECOMBINATION_NINPUTS)  # work array
-    outputs = [(parameters.shape, jnp.float64), (aH.shape, jnp.float64), (jacobians, jnp.float64)]
-    parameters_bar, aH_bar, _ = _call('recombination_adjoint', outputs, parameters, aH, steps, history, history_bar)
-    return parameters_bar, aH_bar, None
-
-
-recombination.defvjp(_recombination_forward, _recombination_backward)
+    return history, _output_tangent(adjoint, history, *tangents[:2])

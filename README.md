@@ -32,7 +32,7 @@ model = Model()  # chooses the time steps, for a fiducial cosmology
 power = jax.jit(lambda params: model(params).matter_power([0., 1.]))  # Mpc^3, at the wavenumbers model.grid.k in 1/Mpc
 power({'h': 0.67, 'omega_cdm': 0.12})
 jax.vmap(power)({'h': h, 'omega_cdm': omega_cdm})  # arrays of parameters: one call of the solvers for the whole batch
-jax.jit(jax.value_and_grad(lambda params: power(params).sum()))({'h': 0.67, 'omega_cdm': 0.12})  # also under jax.vmap
+jax.jit(jax.value_and_grad(lambda params: power(params).sum()))({'h': 0.67, 'omega_cdm': 0.12})  # with jax.vmap inside or outside
 ```
 
 ```python
