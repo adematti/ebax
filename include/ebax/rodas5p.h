@@ -3,7 +3,7 @@
 // with the Jacobian matrix. Stages 7 and 8 reuse the state of the previous stage: u += k6, then u += k7.
 #include "common.h"
 
-namespace boltzax {
+namespace ebax {
 namespace rodas5p {
 
 constexpr int NSTAGES = 8;
@@ -49,5 +49,16 @@ HOSTDEVICE constexpr double drift_weight(int s) {
     return weights[s];
 }
 
+// Weights of stage s in the three coefficients w_0, w_1, w_2 of the continuous extension: at a fraction t of a step from y0 to y1,
+// y = (1 - t) y0 + t (y1 + (1 - t) (w_0 + t (w_1 + t w_2))).
+constexpr int NDENSE = 3;
+HOSTDEVICE constexpr double dense_weight(int row, int s) {
+    constexpr double weights[NDENSE][8] = {
+        {25.948786856663858, -2.5579724845846235, 10.433815404888879, -2.3679251022685204, 0.524948541321073, 1.1241088310450404, 0.4272876194431874, -0.17202221070155493},
+        {-9.91568850695171, -0.9689944594115154, 3.0438037242978453, -24.495224566215796, 20.176138334709044, 15.98066361424651, -6.789040303419874, -6.710236069923372},
+        {11.419903575922262, 2.8879645146136994, 72.92137995996029, 80.12511834622643, -52.072871366152654, -59.78993625266729, -0.15582684282751913, 4.883087185713722}};
+    return weights[row][s];
+}
+
 }  // namespace rodas5p
-}  // namespace boltzax
+}  // namespace ebax

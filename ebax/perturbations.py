@@ -1,0 +1,160 @@
+"""Scalar perturbations: coefficients of the linear system, phases of the integration, initial conditions and steps.
+
+The equations are in include/ebax/synchronous.h, and the integration in include/ebax/integrate.h. Lengths are in Mpc.
+"""
+from dataclasses import dataclass
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from . import library
+from .background import LNA, SPACING, cumulative_integral, interpolate
+
+#: Largest multipoles of the photon temperature, polarization and neutrino hierarchies of the full state, see include/ebax/integrate.h.
+FULL_LMAX = (12, 10, 17)
+NPHASES = 5
+BEFORE_REIONIZATION = np.searchsorted(LNA, -np.log1p(50.))
+
+
+def coefficients(background, thermodynamics):
+    """Columns listed in include/ebax/common.h, on the grid of ln(a), and their derivatives."""
+    aH, opacity = background.aH, thermodynamics.opacity
+    cdm, baryon, photon, neutrino = (background.densities[name] for name in ['cdm', 'baryon', 'photon', 'neutrino'])
+    drag = 4. * photon / (3. * baryon) * opacity
+    values = jnp.stack([1. / aH, 1. / aH**2, opacity / aH, 1. / (aH * background.tau), thermodynamics.sound_speed2 / aH,
+                        cdm / aH**2, baryon / aH**2, photon / aH**2, neutrino / aH**2,
+                        baryon / aH, photon / aH, neutrino / aH, drag / aH, photon + neutrino, drag], axis=1)
+    slopes = jnp.concatenate([values[1:2] - values[0:1], 0.5 * (values[2:] - values[:-2]), values[-1:] - values[-2:-1]]) / SPACING
+    return values, slopes
+
+
+@dataclass(frozen=True)
+class PhaseSwitches:
+    """Conditions at which the set of variables changes.
+
+    tight_k, tight_h : tight coupling ends when k / kappa' or aH / kappa' exceeds these values.
+    fluid : neutrinos become a fluid when k tau exceeds this value.
+    streaming : radiation is dropped when k tau exceeds this value and kappa' tau is below ``decoupling``...
+    damping : ... or when k tau exceeds ``streaming`` and k / k_D exceeds this value, k_D being the damping wavenumber of the photons.
+    """
+    tight_k: float = 0.05
+    tight_h: float = 0.02
+    fluid: float = 30.
+    streaming: float = 45.
+    decoupling: float = 0.2
+    damping: float = 4.
+
+    def times(self, k, background, thermodynamics):
+        """ln(a) at which tight coupling ends, neutrinos become a fluid and radiation is dropped, for each wavenumber. 0 if never."""
+        ratio = 0.75 * background.densities['baryon'] / background.densities['photon']
+        inverse_kd2 = cumulative_integral((ratio**2 / (1. + ratio) + 16. / 15.) / (6. * (1. + ratio) * thermodynamics.opacity * background.aH))
+        early = slice(BEFORE_REIONIZATION)  # where the mean free path of photons increases
+        lna, opacity = LNA[early], thermodynamics.opacity[early]
+        loose = jnp.minimum(interpolate(self.tight_k / k, 1. / opacity, lna), interpolate(self.tight_h, background.aH[early] / opacity, lna))
+        fluid = interpolate(self.fluid / k, background.tau, LNA)
+        damped = interpolate((self.damping / k)**2, inverse_kd2, LNA)
+        decoupling = interpolate(1. / self.decoupling, 1. / (opacity * background.tau[early]), lna)
+        streaming = jnp.maximum(interpolate(self.streaming / k, background.tau, LNA), jnp.minimum(damped, decoupling))
+        return loose, fluid, streaming
+
+
+def initial_conditions(k, background, thermodynamics):
+    """Start of the integration and adiabatic initial state (Ma & Bertschinger 1995), for a unit curvature perturbation."""
+    # well before the modes enter the horizon and while photons and baryons are tightly coupled
+    early = slice(BEFORE_REIONIZATION)
+    lna = jnp.minimum(interpolate(0.05 / k, background.tau, LNA), interpolate(0.0015, background.aH[early] / thermodynamics.opacity[early], LNA[early]))
+    photon, neutrino = background.densities['photon'][0], background.densities['neutrino'][0]
+    fraction = neutrino / (photon + neutrino)
+    ktau = k * interpolate(lna, LNA, background.tau)
+    density, velocity = -ktau**2 / 3., -ktau**3 / 36.
+    zero = jnp.zeros_like(k)
+    state = [1. - ktau**2 * (5. + 4. * fraction) / (12. * (15. + 4. * fraction)), 0.75 * density, 0.75 * density, velocity]
+    state += [density, 4. / 3. * velocity] + [zero] * (FULL_LMAX[0] - 1) + [zero] * (FULL_LMAX[1] + 1)
+    state += [density, 4. / 3. * velocity * (23. + 4. * fraction) / (15. + 4. * fraction), 4. * ktau**2 / (45. + 12. * fraction)]
+    return lna, jnp.stack(state + [zero] * (FULL_LMAX[2] - 2), axis=-1)
+
+
+class StepGrid:
+    """Steps of each wavenumber, chosen with error control for a fiducial cosmology and used for others.
+
+    They are stored as fractions of the phase they belong to. The sequence of phases of each wavenumber is the one of the fiducial cosmology:
+    when a switch moves past another one in a different cosmology, the phase between them is kept with a length ``MIN_LENGTH`` in ln(a).
+    """
+    MIN_LENGTH = 0.02
+
+    def __init__(self, k, background, thermodynamics, tolerance=1e-4, switches=PhaseSwitches()):
+        self.k, self.switches = np.asarray(k, dtype='f8'), switches
+        loose, fluid, streaming = (np.asarray(time) for time in switches.times(self.k, background, thermodynamics))
+        loose, fluid = np.minimum(loose, streaming), np.minimum(fluid, streaming)
+        # Phases: tight coupling, the same with a neutrino fluid, full hierarchies, the same with a neutrino fluid, streaming.
+        self.active = np.stack([np.ones(len(self.k), dtype=bool), fluid < loose, loose < fluid, np.maximum(loose, fluid) < streaming, streaming < 0.], axis=1)
+        start, initial = initial_conditions(self.k, background, thermodynamics)
+        bounds = np.asarray(self.phase_bounds(background, thermodynamics))
+        step_ends, self.phase_ends = library.cpu.adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
+                                                                     LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds, tolerance)
+        steps = np.arange(step_ends.shape[1])
+        self.phase = np.sum(steps[None, :, None] >= self.phase_ends[:, None, :], axis=-1)  # of each step, NPHASES after the last one
+        begins = np.concatenate([np.asarray(start)[:, None], bounds], axis=1)
+        inside = self.phase < NPHASES
+        rows, phase = np.nonzero(inside)[0], self.phase[inside]
+        self.fractions = np.ones(step_ends.shape)
+        self.fractions[inside] = (step_ends[inside] - begins[rows, phase]) / (bounds[rows, phase] - begins[rows, phase])
+
+    @property
+    def nsteps(self):
+        """Number of steps of each wavenumber."""
+        return self.phase_ends[:, -1]
+
+    def phase_bounds(self, background, thermodynamics):
+        """ln(a) at the end of each phase, of shape (number of wavenumbers, NPHASES). Inactive phases end where the previous one does."""
+        loose, fluid, streaming = self.switches.times(self.k, background, thermodynamics)
+        ends = [jnp.where(self.active[:, 1], fluid, loose), loose, fluid, streaming, jnp.zeros(len(self.k))]
+        last = NPHASES - 1 - np.argmax(self.active[:, ::-1], axis=1)
+        limit = jnp.zeros(len(self.k))
+        for phase in range(NPHASES - 1, -1, -1):
+            ends[phase] = jnp.where(phase >= last, 0., jnp.minimum(ends[phase], limit - self.MIN_LENGTH))
+            limit = jnp.where(self.active[:, phase], ends[phase], limit)
+        for phase in range(1, NPHASES): ends[phase] = jnp.where(self.active[:, phase], ends[phase], ends[phase - 1])
+        return jnp.stack(ends, axis=1)
+
+    def step_ends(self, start, background, thermodynamics):
+        """ln(a) at the end of each step, 0 after the last one."""
+        bounds = self.phase_bounds(background, thermodynamics)
+        edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.k), 1))], axis=1)
+        rows = np.arange(len(self.k))[:, None]
+        begin, end = edges[rows, self.phase], edges[rows, self.phase + 1]
+        return begin + self.fractions * (end - begin)
+
+
+@jax.tree_util.register_dataclass
+@dataclass
+class Perturbations:
+    """Density contrasts, for a unit curvature perturbation, at the start of each step and after the last one."""
+    lna: jax.Array  # of shape (number of wavenumbers, number of steps + 1)
+    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 2): cdm and baryons
+    slopes: jax.Array  # derivatives with respect to ln(a)
+
+    @classmethod
+    def compute(cls, background, thermodynamics, grid, precision='standard'):
+        """precision : 'standard' for single precision, except for tight coupling, or 'double'."""
+        dtype = {'standard': jnp.float32, 'double': jnp.float64}[precision]
+        values, slopes = (array.astype(dtype) for array in coefficients(background, thermodynamics))
+        start, initial = initial_conditions(grid.k, background, thermodynamics)
+        step_ends = grid.step_ends(start, background, thermodynamics)
+        nmodes, max_steps = grid.fractions.shape
+        output = library.call(f'perturbations_{precision}', (nmodes, max_steps + 1, 4), dtype, jnp.asarray(grid.k), values, slopes, start, initial, step_ends,
+                              jnp.asarray(grid.phase_ends, dtype=jnp.int32), start=np.float64(LNA[0]), spacing=np.float64(SPACING))
+        output = output.astype(jnp.float64)
+        return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output[..., :2], slopes=output[..., 2:])
+
+    def at(self, lna):
+        """Density contrasts at the given ln(a), with a cubic interpolation between steps, of shape (len(lna), number of wavenumbers, 2)."""
+        def between_steps(target, nodes, values, slopes):
+            index = jnp.clip(jnp.searchsorted(nodes, target, side='left', method='scan_unrolled'), 1, len(nodes) - 1)
+            step = nodes[index] - nodes[index - 1]
+            t = (target - nodes[index - 1]) / step
+            return ((1. + 2. * t) * (1. - t)**2 * values[index - 1] + t * (1. - t)**2 * step * slopes[index - 1]
+                    + t**2 * (3. - 2. * t) * values[index] + t**2 * (t - 1.) * step * slopes[index])
+
+        return jax.vmap(jax.vmap(between_steps, in_axes=(None, 0, 0, 0)), in_axes=(0, None, None, None))(jnp.atleast_1d(lna), self.lna, self.values, self.slopes)

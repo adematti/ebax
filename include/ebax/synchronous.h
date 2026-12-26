@@ -9,7 +9,7 @@
 // State: eta, delta_c, delta_b, theta_b / k, then photon temperature F_l, polarization G_l and neutrinos N_l.
 #include "common.h"
 
-namespace boltzax {
+namespace ebax {
 
 enum State {ETA, CDM, BARYON, VELOCITY, NCORE};
 
@@ -290,4 +290,4 @@ struct Streaming {
     }
 };
 
-}  // namespace boltzax
+}  // namespace ebax

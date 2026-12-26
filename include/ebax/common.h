@@ -3,8 +3,10 @@
 
 #ifdef __CUDACC__
 #define HOSTDEVICE __host__ __device__ __forceinline__
+#define HOSTDEVICE_CALL __host__ __device__ __noinline__  // for large functions called from several places
 #else
 #define HOSTDEVICE inline __attribute__((always_inline))
+#define HOSTDEVICE_CALL inline
 #endif
 
 #if defined(__CUDA_ARCH__)
@@ -15,7 +17,7 @@
 #define UNROLL _Pragma("GCC unroll 64")
 #endif
 
-namespace boltzax {
+namespace ebax {
 
 // Functions of ln(a) that enter the coefficients of the linear system. aH is the conformal Hubble rate in 1/Mpc, and
 // g_x = 4 pi G a^2 rho_x in 1/Mpc^2.
@@ -57,4 +59,4 @@ HOSTDEVICE void interpolate(const Stored *rows, const Table<Stored> &table, doub
     for (int column = 0; column < NCOLUMNS; column++) out[column] = Real(row[column]) + fraction * Real(row[column + NCOLUMNS] - row[column]);
 }
 
-}  // namespace boltzax
+}  // namespace ebax

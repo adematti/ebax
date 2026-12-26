@@ -1,49 +1,68 @@
-# boltzax
+# ebax
 
-A Boltzmann code for cosmology, with compiled CPU and CUDA solvers and a JAX interface. It is meant to run chains with a few ms
-per cosmology on a GPU, and to be easy to extend.
+An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers. It is meant to run chains with a few ms per cosmology on a
+GPU, and to be easy to extend.
 
-**Status (2026-12-26): first solver only.** It integrates the matter perturbations of ΛCDM with massless neutrinos, from background
-and thermodynamics tables given by the caller. There is no background, recombination, CMB, massive neutrino, gradient or JAX
-interface yet.
+**Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for flat ΛCDM with massless neutrinos.
+P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc, in 9 ms for one
+cosmology and 14 ms for 64 on an A100. Not there yet: gradients of the compiled solvers, massive neutrinos, dark energy, CMB
+spectra, a cosmoprimo engine.
+
+## Use
+
+```python
+import jax
+jax.config.update('jax_enable_x64', True)
+from ebax import Model
+
+model = Model()  # chooses the time steps, for a fiducial cosmology
+power = jax.jit(lambda params: model(params).matter_power([0., 1.]))  # Mpc^3, at the wavenumbers model.grid.k in 1/Mpc
+power({'h': 0.67, 'omega_cdm': 0.12})
+jax.vmap(power)({'h': h, 'omega_cdm': omega_cdm})  # arrays of parameters: one call of the solvers for the whole batch
+```
+
+Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS`. The helium fraction `YHe` is one of them: it is not
+computed from nucleosynthesis.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `include/boltzax/synchronous.h` | equations, and the linear solve of each set of variables |
-| `include/boltzax/integrate.h` | phases of the integration, and the time stepping |
-| `include/boltzax/rodas5p.h` | coefficients of the integration method |
-| `include/boltzax/common.h` | background columns and their interpolation |
-| `cpu/`, `cuda/` | drivers and Python bindings; both compile the headers above |
-| `boltzax/perturbations.py` | background columns, phase switches, initial conditions, choice of the steps |
+| `ebax/background.py` | expansion, on a grid of ln(a) |
+| `ebax/thermodynamics.py` | recombination, reionization, opacity, baryon sound speed, drag epoch |
+| `ebax/perturbations.py` | coefficients of the equations, phases of the integration, initial conditions, choice of the steps |
+| `ebax/model.py` | the whole calculation, and the power spectrum |
+| `include/ebax/synchronous.h` | perturbation equations, and the linear solve of each set of variables |
+| `include/ebax/integrate.h` | phases of the integration, and the time stepping |
+| `include/ebax/recombination.h` | RECFAST 1.5.2 equations and their integration |
+| `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
+| `include/ebax/calls.h` | arrays exchanged with JAX |
+| `cpu/`, `cuda/` | loops over threads and Python bindings; both compile the headers above |
 
 ## Method
 
-- The system is linear. Each hierarchy of multipoles is a tridiagonal chain, and the chains only talk to each other through four
-  quantities: h', eta', the polarization source and the baryon velocity. A solve eliminates the chains, solves a 4 x 4 system, and
+- The perturbation equations are linear. Each hierarchy of multipoles is a tridiagonal chain, and the chains only talk to each other through
+  four quantities: h', eta', the polarization source and the baryon velocity. A solve eliminates the chains, solves a 4 x 4 system, and
   substitutes back.
-- The set of variables changes during the integration: tight coupling, full hierarchies, neutrino fluid, radiation streaming.
+- The set of variables changes during the integration: tight coupling, full hierarchies, neutrino fluid, radiation streaming. The conditions
+  are in `perturbations.PhaseSwitches`.
 - The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase.
-- Single precision is enough, except in tight coupling, which runs in double precision.
+- Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
+  square roots of recombination are in single precision, which is several times faster on a GPU.
+- The heating of baryons by reionization is neglected.
 
 ## Build
 
 ```bash
 source /global/common/software/desi/users/adematti/cosmodesi_environment.sh main
-cmake -S . -B $SCRATCH/boltzax_build -DCMAKE_CXX_COMPILER=g++ -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
-cmake --build $SCRATCH/boltzax_build -j 2
-export PYTHONPATH=$PWD:$SCRATCH/boltzax_build:$PYTHONPATH
+cmake -S . -B $SCRATCH/ebax_build -DCMAKE_CXX_COMPILER=g++ -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
+cmake --build $SCRATCH/ebax_build -j 2
+export PYTHONPATH=$PWD:$SCRATCH/ebax_build:$PYTHONPATH
 ```
 
-`-DBOLTZAX_BUILD_CUDA=OFF` builds the CPU backend alone.
+`-DEBAX_BUILD_CUDA=OFF` builds the CPU backend alone.
 
-## Use
+## Credits
 
-```python
-from boltzax.perturbations import StepGrid, Table, integrate
-
-table = Table.from_background(lna, aH=aH, tau=tau, opacity=opacity, sound_speed2=sound_speed2, densities=densities)
-grid = StepGrid.adapt(k, fiducial_table)  # once per model
-result = integrate(k, table, grid, backend='cuda')  # or backend='cpu'
-```
+The integration method is Rodas5P (Steinebach 2023), with coefficients taken from modax. The recombination equations are those of RECFAST, by way of
+DISCO-EB; the licence of RECFAST is in `include/ebax/recombination.h`. The approximations follow CLASS (Blas, Lesgourgues & Tram 2011).

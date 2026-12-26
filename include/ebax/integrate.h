@@ -5,7 +5,7 @@
 #include "rodas5p.h"
 #include "synchronous.h"
 
-namespace boltzax {
+namespace ebax {
 
 // Between phases, the state is kept in the layout of the largest system.
 template <typename Real>
@@ -156,4 +156,4 @@ HOSTDEVICE void integrate_mode(double k, const Table<Stored> &table, double x, c
     last[3] = (Stored) derivative[BARYON];
 }
 
-}  // namespace boltzax
+}  // namespace ebax
