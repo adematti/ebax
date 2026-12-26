@@ -5,10 +5,19 @@ GPU, and to be easy to extend.
 
 **Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for a flat universe, with two contents:
 
-- `minimal`: massless neutrinos and a cosmological constant. P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc. On an A100, it takes 10 ms for one
-  cosmology, 24 ms with its gradient (reverse mode only), and 16 ms for 64 cosmologies; this was measured before the solver was generated from the equations.
+- `minimal`: massless neutrinos and a cosmological constant. P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc.
 - `extended`: massive neutrinos and dark energy with w = w0 + wa (1 - a), which may cross -1. P(k) is within 0.11% of CLASS without its fluid approximation
-  for neutrinos, for 0 < z < 2, up to 3 x 0.2 eV. On 4 CPU threads, the perturbations and their gradient take 2.3 times as long as for `minimal`; not measured on a GPU yet.
+  for neutrinos, for 0 < z < 2, up to 3 x 0.2 eV.
+
+Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in single precision (2026-12-26). Gradients are in reverse mode only.
+
+| Cosmologies | `minimal` | with its gradient | `extended` | with its gradient |
+|---|---|---|---|---|
+| 1 | 9.7 | 23 | 34 | 79 |
+| 16 | 12 | 35 | 42 | 117 |
+| 64 | 16 | 67 | 62 | 235 |
+
+In double precision, one cosmology takes 13 ms (`minimal`) or 56 ms (`extended`).
 
 Not there yet: CMB spectra, a cosmoprimo engine.
 
