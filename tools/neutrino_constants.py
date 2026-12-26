@@ -1,6 +1,6 @@
-"""Compute the constants of massive neutrinos that are written in include/ebax/columns.h: momentum bins, and damping of the last multipoles.
+"""Compute the constants of neutrinos that are written in include/ebax/columns.h: momentum bins, and damping of the multipoles.
 
-python tools/neutrino_constants.py [number of bins] [largest multipole]
+python tools/neutrino_constants.py [number of bins] [largest multipole of long hierarchies] [and of short ones]
 """
 import sys
 
@@ -33,26 +33,32 @@ def response(damping, omega):
     return np.array([np.linalg.solve(-1j * frequency * np.eye(len(l)) - matrix, sources)[:2] for frequency in omega])
 
 
-def absorbing_damping(lmax):
-    """Damping of each multipole for which the response is the closest to that of an infinite hierarchy."""
+def absorbing_damping(lmax, undamped, cut, power, sources=np.eye(2)):
+    """Damping of each multipole for which the response is the closest to that of an infinite hierarchy.
+
+    The first multipoles, their number is `undamped`, are not damped. Frequencies matter up to `cut`. `sources` combines the sources of the multipoles 0 and 2.
+    """
     omega = np.concatenate([np.linspace(0., 0.9, 46), np.linspace(0.92, 1.4, 25)]) + 1e-3j
-    weight = 1. / (1. + (omega.real / 0.5)**4)  # potentials that vary slowly matter most
+    weight = 1. / (1. + (omega.real / cut)**power) + 2. * (omega.real < 0.05) * (power > 4)
     l = np.arange(601)
-    infinite = response(np.where(l > 200, 0.3 * ((l - 200.) / 400.)**2, 0.), omega)
-    full = lambda roots: np.concatenate([np.zeros(3), roots**2])  # the first multipoles, which gravity sees or sources, are not damped
+    infinite = response(np.where(l > 200, 0.3 * ((l - 200.) / 400.)**2, 0.), omega) @ sources
+    full = lambda roots: np.concatenate([np.zeros(undamped), roots**2])
 
     def residual(roots):
-        error = (response(full(roots), omega) - infinite) * weight[:, None, None]
+        error = ((response(full(roots), omega) @ sources - infinite).T * weight).T
         return np.concatenate([error.real.ravel(), error.imag.ravel()])
 
-    rng, l = np.random.default_rng(0), np.arange(3, lmax + 1)
+    rng, l = np.random.default_rng(0), np.arange(undamped, lmax + 1)
     starts = [np.sqrt(rng.uniform(0.2, 1.5) * (l / lmax)**rng.uniform(1., 5.)) + 1e-2 for _ in range(6)]
     return full(min((least_squares(residual, start, max_nfev=80) for start in starts), key=lambda fit: fit.cost).x)
 
 
 if __name__ == '__main__':
-    nbins, lmax = (int(argument) for argument in (sys.argv[1:] + ['3', '12'][len(sys.argv) - 1:]))
+    nbins, long, short = (int(argument) for argument in (sys.argv[1:] + ['3', '12', '4'][len(sys.argv) - 1:]))
     nodes, weights = momentum_bins(nbins)
     print('nodes', [float(node) for node in nodes])
     print('weights', [float(weight) for weight in weights])
-    print('damping', [round(float(value), 4) for value in absorbing_damping(lmax)])
+    # Near the horizon, potentials that vary slowly matter most.
+    print('long', [round(float(value), 4) for value in absorbing_damping(long, 3, 0.5, 4)])
+    # Well inside the horizon, only the metric matters: the static response, and that at the frequency of the acoustic oscillations, 0.58.
+    print('short', [round(float(value), 4) for value in absorbing_damping(short, 2, 0.65, 12, np.array([-2. / 3., 4. / 15.]))])

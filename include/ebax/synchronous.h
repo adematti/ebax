@@ -8,6 +8,7 @@
 //
 // Massive neutrinos follow a hierarchy for each momentum q, for -4 Psi_l / (dln(f0) / dln(q)), which obeys the equations of massless neutrinos for
 // particles of velocity v = q / epsilon. Gravity involves X_0 and X_1, the density contrast and the dipole relative to the density that they would have without mass.
+// As long as they are relativistic, they are the same as massless neutrinos.
 //
 // Dark energy follows Fang, Hu & Lewis 2008, with Gamma, without its contribution f_zeta: this has no singularity where its equation of state crosses -1.
 #include "solver.h"
@@ -16,19 +17,21 @@ namespace ebax {
 
 enum State {ETA, CDM, BARYON, VELOCITY, DARK};
 
-// Hierarchies are cut at the given multipoles, as in Ma & Bertschinger, eq. 51, or for massive neutrinos with the damping of Content::damping.
-// LNEUTRINO = 2 stands for the fluid approximation of massless neutrinos, valid well inside the horizon (ufa_class, Blas, Lesgourgues & Tram 2011).
-// LPHOTON = -1 stands for radiation streaming: photons and massless neutrinos oscillate too fast to matter, and only their mean velocity, -h' / 2, is kept.
-template <typename RealType, class ContentType, int LPHOTON, int LPOLARIZATION, int LNEUTRINO>
+// Hierarchies are cut at the given multipoles: as in Ma & Bertschinger, eq. 51, for photons, and with neutrino_damping for neutrinos, for LONG or SHORT.
+// LPHOTON = LMASSLESS = -1 stands for radiation streaming: photons and massless neutrinos oscillate too fast to matter, and only their mean velocity, -h' / 2, is kept.
+// LMASSIVE = -1 stands for massive neutrinos that are still relativistic, which follow massless ones.
+template <typename RealType, class ContentType, int LPHOTON, int LPOLARIZATION, int LMASSLESS, int LMASSIVE>
 struct Synchronous {
     using Real = RealType;
     using Content = ContentType;
-    static constexpr bool STREAMING = LPHOTON < 0, FLUID = LNEUTRINO <= 2, DARK_ENERGY = Content::DARK_ENERGY;
-    static constexpr bool MASSIVE_NEUTRINOS = Content::NBINS > 0;
+    static constexpr bool STREAMING = LPHOTON < 0, DARK_ENERGY = Content::DARK_ENERGY;
+    static constexpr bool MASSIVE_NEUTRINOS = Content::NBINS > 0, RELATIVISTIC = MASSIVE_NEUTRINOS && LMASSIVE < 0;
+    static constexpr bool INSIDE_HORIZON = LMASSLESS < LONG;  // well inside
+    static constexpr bool PHOTONS_TIGHTLY_COUPLED = LPHOTON == 4;
 
     static constexpr int NCORE = DARK_ENERGY ? 5 : 4;
-    static constexpr int PHOTON = NCORE, POLARIZATION = PHOTON + LPHOTON + 1, NEUTRINO = POLARIZATION + LPOLARIZATION + 1, MASSIVE = NEUTRINO + LNEUTRINO + 1;
-    static constexpr int BIN_SIZE = Content::LMASSIVE + 1, SIZE = MASSIVE + Content::NBINS * BIN_SIZE;
+    static constexpr int PHOTON = NCORE, POLARIZATION = PHOTON + LPHOTON + 1, NEUTRINO = POLARIZATION + LPOLARIZATION + 1, MASSIVE = NEUTRINO + LMASSLESS + 1;
+    static constexpr int BIN_SIZE = LMASSIVE + 1, SIZE = MASSIVE + Content::NBINS * BIN_SIZE;
 
     // Sums. The ones after X_0 and X_1 are for dark energy: contributions of the other species to H / 2 and E, comoving density contrast, source of Gamma without
     // and with its suppression, contribution of dark energy to E.
@@ -40,11 +43,14 @@ struct Synchronous {
 
     static constexpr int NOBSERVED = Content::NOBSERVED, NOUTPUTS = 2 * NOBSERVED;
 
+    // First multipole of a momentum of massive neutrinos
+    HOSTDEVICE static constexpr int momentum(int bin) {return RELATIVISTIC ? NEUTRINO : MASSIVE + bin * BIN_SIZE;}
+
     static constexpr void sums(TermList &term) {
         if constexpr (MASSIVE_NEUTRINOS) {
             for (int bin = 0; bin < Content::NBINS; bin++) {
-                term(X0, Content::INVERSE_SPEED + bin, Content::weight(bin), MASSIVE + bin * BIN_SIZE);
-                term(X1, UNIT, Content::weight(bin), MASSIVE + bin * BIN_SIZE + 1);
+                term(X0, Content::INVERSE_SPEED + bin, Content::weight(bin), momentum(bin));
+                term(X1, UNIT, Content::weight(bin), momentum(bin) + 1);
             }
         }
         const int contrast = DARK_ENERGY ? CONTRAST : H, flux = DARK_ENERGY ? FLUX : E;
@@ -98,8 +104,8 @@ struct Synchronous {
         }
     }
 
-    // The same, cut as in Ma & Bertschinger
-    static constexpr void massless_hierarchy(TermList &term, int first, int lmax) {
+    // The same for photons or their polarization, cut as in Ma & Bertschinger
+    static constexpr void photon_hierarchy(TermList &term, int first, int lmax) {
         hierarchy(term, first, lmax, INVERSE_RATE);
         term(first + lmax, INVERSE_RATE, (lmax + 1.) / (2. * lmax + 1.), first + lmax - 1);
         term(first + lmax, INVERSE_TAU, -(lmax + 1.), first + lmax);
@@ -110,6 +116,14 @@ struct Synchronous {
         term(first, UNIT, -2. / 3., H);
         term(first + 2, UNIT, 4. / 15., H);
         term(first + 2, UNIT, 8. / 5., E);
+    }
+
+    static constexpr void neutrino_hierarchy(TermList &term, int first, int lmax, int column) {
+        hierarchy(term, first, lmax, column);
+        metric(term, first);
+        for (int l = 2; l <= lmax; l++) {
+            if (neutrino_damping(lmax, l) > 0.) term(first + l, column, -neutrino_damping(lmax, l), first + l);
+        }
     }
 
     static constexpr void equations(TermList &term) {
@@ -125,34 +139,24 @@ struct Synchronous {
         }
         else {
             term(VELOCITY, DRAG, -1., SLIP);
-            massless_hierarchy(term, PHOTON, LPHOTON);
+            photon_hierarchy(term, PHOTON, LPHOTON);
             metric(term, PHOTON);
             term(PHOTON + 1, SCATTERING, 4. / 3., SLIP);
             for (int l = 2; l <= LPHOTON; l++) term(PHOTON + l, SCATTERING, -1., PHOTON + l);
             term(PHOTON + 2, SCATTERING, 0.1, P);
-            massless_hierarchy(term, POLARIZATION, LPOLARIZATION);
+            photon_hierarchy(term, POLARIZATION, LPOLARIZATION);
             for (int l = 0; l <= LPOLARIZATION; l++) term(POLARIZATION + l, SCATTERING, -1., POLARIZATION + l);
             term(POLARIZATION, SCATTERING, 0.5, P);
             term(POLARIZATION + 2, SCATTERING, 0.1, P);
-            massless_hierarchy(term, NEUTRINO, LNEUTRINO);
-            if (FLUID) {
-                term(NEUTRINO, UNIT, -2. / 3., H);
-                term(NEUTRINO + 2, UNIT, 2. / 3., H);
-            }
-            else metric(term, NEUTRINO);
+            neutrino_hierarchy(term, NEUTRINO, LMASSLESS, INVERSE_RATE);
         }
         if constexpr (DARK_ENERGY) {
             term(DARK, UNIT, 1., RESPONSE);
             term(DARK, UNIT, -1., DARK);
             term(DARK, INVERSE_RATE2, -Content::DARK_SCALE2, DARK);
         }
-        if constexpr (MASSIVE_NEUTRINOS) {
-            for (int bin = 0; bin < Content::NBINS; bin++) {
-                const int first = MASSIVE + bin * BIN_SIZE;
-                hierarchy(term, first, Content::LMASSIVE, STREAMING_SPEED + bin);
-                metric(term, first);
-                for (int l = 3; l <= Content::LMASSIVE; l++) term(first + l, STREAMING_SPEED + bin, -Content::damping(l), first + l);
-            }
+        if constexpr (!RELATIVISTIC) {
+            for (int bin = 0; bin < Content::NBINS; bin++) neutrino_hierarchy(term, momentum(bin), LMASSIVE, STREAMING_SPEED + bin);
         }
     }
 
@@ -170,7 +174,7 @@ struct Synchronous {
             // conservation of energy
             const int target = NOBSERVED + 3;
             term(target, UNIT, 1., X0);
-            for (int bin = 0; bin < Content::NBINS; bin++) term(target, Content::SPEED + bin, -Content::weight(bin), MASSIVE + bin * BIN_SIZE);
+            for (int bin = 0; bin < Content::NBINS; bin++) term(target, Content::SPEED + bin, -Content::weight(bin), momentum(bin));
             term(target, INVERSE_RATE, -1., X1);
             term(target, ENTHALPY, -1., H);
         }

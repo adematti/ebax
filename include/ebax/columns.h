@@ -46,6 +46,17 @@ HOSTDEVICE constexpr int wavenumber_power(int column) {
     }
 }
 
+// Hierarchies of neutrinos are followed up to one of these multipoles: LONG in general, SHORT well inside the horizon.
+constexpr int LONG = 12, SHORT = 4;
+
+// Damping of each multipole, in units of k v / aH for neutrinos of velocity v, that absorbs what flows to the last ones, as if the hierarchy was infinite. It is
+// optimized for the response of multipoles 0 and 1 to the metric: at all frequencies for LONG, up to that of the oscillations of photons for SHORT. It holds
+// for any mass, since the equations only depend on the distance that neutrinos travelled. See tools/neutrino_constants.py.
+HOSTDEVICE constexpr double neutrino_damping(int lmax, int l) {
+    constexpr double values[2][LONG + 1] = {{0., 0., 0.0838, 0.214, 0.6342}, {0., 0., 0., 0.0095, 0.018, 0.0189, 0.0231, 0.0368, 0.056, 0.0823, 0.1413, 0.2943, 0.7859}};
+    return values[lmax == LONG][l];
+}
+
 // A rate computed from others: rate[numerator] / (1 + factor * rate[denominator])
 struct Ratio {
     int numerator, denominator;
@@ -54,7 +65,7 @@ struct Ratio {
 
 // Cdm, baryons, photons, massless neutrinos and a cosmological constant
 struct Minimal {
-    static constexpr int NBINS = 0, LMASSIVE = -1;
+    static constexpr int NBINS = 0;
     static constexpr bool DARK_ENERGY = false;
     static constexpr int NCOLUMNS = MINIMAL_NCOLUMNS, NRATIOS = 0, NRATES = NCOLUMNS;
     static constexpr int NOBSERVED = 3;  // density contrasts of cdm and baryons, and eta
@@ -65,7 +76,7 @@ struct Minimal {
 
 // The same with massive neutrinos, and dark energy that follows the parameterized post-Friedmann prescription (Fang, Hu & Lewis 2008)
 struct Extended {
-    static constexpr int NBINS = 3, LMASSIVE = 12;  // momentum bins of massive neutrinos, and largest multipole of each
+    static constexpr int NBINS = 3;  // momentum bins of massive neutrinos
     static constexpr bool DARK_ENERGY = true;
     static constexpr int SPEED = STREAMING_SPEED + NBINS, INVERSE_SPEED = SPEED + NBINS;  // v and 1 / v in the first bin, then the others
     static constexpr int NCOLUMNS = INVERSE_SPEED + NBINS, NRATIOS = 2, NRATES = NCOLUMNS + NRATIOS;
@@ -87,13 +98,6 @@ struct Extended {
     static constexpr double weight(int bin) {  // of each node in the density without mass
         constexpr double weights[NBINS] = {0.2611777364366438, 0.649035525688767, 0.08978673787458921};
         return weights[bin];
-    }
-
-    // Damping of each multipole, in units of k v / aH, that absorbs what flows to the last ones, as if the hierarchy was infinite. It is optimized for the response
-    // of multipoles 0 and 1 to the metric. It holds for any mass, since the equations of a momentum only depend on the distance that neutrinos travelled.
-    static constexpr double damping(int l) {
-        constexpr double values[LMASSIVE + 1] = {0., 0., 0., 0.0095, 0.018, 0.0189, 0.0231, 0.0368, 0.056, 0.0823, 0.1413, 0.2943, 0.7859};
-        return values[l];
     }
 };
 

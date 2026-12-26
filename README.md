@@ -13,11 +13,11 @@ Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in si
 
 | Cosmologies | `minimal` | with its gradient | `extended` | with its gradient |
 |---|---|---|---|---|
-| 1 | 9.7 | 23 | 34 | 79 |
-| 16 | 12 | 35 | 42 | 117 |
-| 64 | 16 | 67 | 62 | 235 |
+| 1 | 8.9 | 18 | 19 | 40 |
+| 16 | 11 | 30 | 20 | 63 |
+| 64 | 16 | 60 | 39 | 149 |
 
-In double precision, one cosmology takes 13 ms (`minimal`) or 56 ms (`extended`).
+In double precision, one cosmology takes 11 ms (`minimal`) or 27 ms (`extended`).
 
 The engine `ebax` of cosmoprimo gives access to P(k), to velocities and to the sound horizon. Not there yet: CMB spectra.
 
@@ -65,19 +65,22 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
 | `include/ebax/calls.h` | arrays exchanged with JAX |
 | `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above |
-| `tools/neutrino_constants.py` | computes the constants of massive neutrinos in `columns.h` |
+| `tools/neutrino_constants.py` | computes the constants of neutrinos in `columns.h` |
 
 ## Method
 
 - The perturbation equations are linear, and declared once, as terms: target, function of time, factor, source. The compiler finds which elements of the
   matrix are not zero, and generates the solve, the products and their transposes. Each hierarchy of multipoles only couples to its neighbours, and hierarchies
   talk to each other through a few sums, so that the number of operations is proportional to the number of variables.
-- The set of variables changes during the integration: tight coupling, full hierarchies, neutrino fluid, radiation streaming. The conditions
-  are in `perturbations.PhaseSwitches`.
-- Massive neutrinos follow a hierarchy for each of 3 momenta, until today. The fluid approximation of CLASS would save variables, but it changes P(k) by up to 0.08%
-  for 0.06 eV, 0.3% for 3 x 0.1 eV and 0.6% for 3 x 0.2 eV. The hierarchies stop at l = 12, where a damping of the last multipoles absorbs what flows to them, as if they were infinite.
+- The set of variables changes during the integration: tight coupling, full hierarchies of photons, radiation streaming, with fewer multipoles of neutrinos
+  well inside the horizon. The conditions are in `perturbations.PhaseSwitches`. Each of these approximations changes P(k) by less than 1e-4.
+- Neutrinos follow a hierarchy that stops at l = 12 near the horizon and at l = 4 well inside it. A damping of the last multipoles absorbs what flows to them,
+  as if the hierarchies were infinite. Massive neutrinos have one for each of 3 momenta, until today; they follow massless ones as long as they are
+  relativistic. The fluid approximation of CLASS would save variables, but it changes P(k) by up to 0.08% for 0.06 eV, 0.3% for 3 x 0.1 eV and 0.6% for 3 x 0.2 eV.
 - Dark energy follows the parameterized post-Friedmann prescription, as in CLASS with `use_ppf`.
-- The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase.
+- The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase. The tolerance is 150 times smaller when
+  the wavenumber enters the horizon, where almost all the error on P(k) is made. This error is 1e-4 at the fiducial cosmology with the default tolerance, and
+  up to 3e-4 for others in a wide prior.
 - Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU.
 - The heating of baryons by reionization is neglected.

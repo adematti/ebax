@@ -262,7 +262,7 @@ ffi::Error call_recombination_adjoint(Input<double> parameters, Input<double> aH
 }
 
 // The files of the perturbations are compiled once for each content of the universe, a struct of columns.h, and each precision. The standard precision is double
-// in the first phase, tight coupling, and single in the others.
+// in the first phases, while photons are tightly coupled and neutrinos follow long hierarchies, and single in the others.
 #ifdef EBAX_CONTENT
 #define EBAX_JOIN(NAME, SUFFIX) ebax_##NAME##_##SUFFIX
 #define EBAX_EXPAND(NAME, SUFFIX) EBAX_JOIN(NAME, SUFFIX)
@@ -272,7 +272,7 @@ using Stored = double;
 constexpr int DOUBLE_PHASES = 0;
 #else
 using Stored = float;
-constexpr int DOUBLE_PHASES = 1;
+constexpr int DOUBLE_PHASES = DOUBLE_IN_TIGHT_COUPLING;
 #endif
 using Inputs = PerturbationsInputs<Stored, EBAX_CONTENT, DOUBLE_PHASES>;
 #endif

@@ -33,7 +33,7 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
     using namespace rodas5p;
     constexpr int SIZE = System::SIZE, NEXTENDED = System::NEXTENDED, NRATES = System::Content::NRATES;
     const Real real_step = (Real) step, inverse_step = Real(1) / real_step;
-    Real rhs_bar[NSTAGES][NEXTENDED], states_bar[NSTAGES][NEXTENDED], stage_bar[SIZE], from_rhs[SIZE], drift_bar[SIZE], start_bar[NEXTENDED];
+    Real rhs_bar[NSTAGES][NEXTENDED], states_bar[NSTAGES + 1][NEXTENDED], stage_bar[SIZE], from_rhs[SIZE], drift_bar[SIZE], start_bar[NEXTENDED];
     Real from_drift[NEXTENDED], slope_from_drift[NEXTENDED], rate_bar[NRATES], first_rate_bar[NRATES], slope_bar[NRATES];
     if constexpr (WITH_TABLE) {
         set_zero<NRATES>(rate_bar);
@@ -44,25 +44,26 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
     ELEMENTWISE
     for (int i = 0; i < SIZE; i++) {
         drift_bar[i] = Real(0);
-        start_bar[i] += y_bar[i];
+        states_bar[END][i] = y_bar[i];
     }
     UNROLL_STAGES
     for (int stage = NSTAGES - 1; stage >= 0; stage--) {
-        // a stage is used by the state at the end, and by the right-hand side and the state of the following ones
-        const Real in_end = Real(state_weight(END, stage));
+        // a stage is used by the state and the right-hand side of the following ones, and by the state at the end
+        const Real in_state = Real(state_weight(stage + 1, stage));
         ELEMENTWISE
         for (int i = 0; i < SIZE; i++) {
-            stage_bar[i] = in_end * y_bar[i];
+            stage_bar[i] = in_state * states_bar[stage + 1][i];
             from_rhs[i] = Real(0);
         }
         UNROLL_STAGES
         for (int next = stage + 1; next < NSTAGES; next++) {
-            const Real in_state = Real(state_weight(next, stage)), in_rhs = Real(stage_weight(next, stage));
-            ELEMENTWISE
-            for (int i = 0; i < SIZE; i++) {
-                stage_bar[i] += in_state * states_bar[next][i];
-                from_rhs[i] += in_rhs * rhs_bar[next][i];
+            const Real in_next = Real(state_weight(next, stage)), in_rhs = Real(stage_weight(next, stage));
+            if (next > stage + 1 && !extends_previous(next)) {
+                ELEMENTWISE
+                for (int i = 0; i < SIZE; i++) stage_bar[i] += in_next * states_bar[next][i];
             }
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) from_rhs[i] += in_rhs * rhs_bar[next][i];
         }
         ELEMENTWISE
         for (int i = 0; i < SIZE; i++) stage_bar[i] += inverse_step * from_rhs[i];
@@ -82,9 +83,14 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
         }
         const Real in_drift = real_step * Real(drift_weight(stage));
         ELEMENTWISE
-        for (int i = 0; i < SIZE; i++) {
-            start_bar[i] += product[i];
-            drift_bar[i] += in_drift * z[i];
+        for (int i = 0; i < SIZE; i++) drift_bar[i] += in_drift * z[i];
+        if (extends_previous(stage + 1)) {
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) product[i] += states_bar[stage + 1][i];
+        }
+        if (!extends_previous(stage)) {
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) start_bar[i] += product[i];
         }
     }
     drift_transposed<System>(work.rates[0], work.slopes, drift_bar, from_drift, slope_from_drift);
@@ -101,7 +107,7 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
 template <typename Stored, class Content, int DOUBLE_PHASES>
 struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
     using Base = Mode<Stored, Content, DOUBLE_PHASES>;
-    using Base::STATE_SIZE, Base::NOUTPUTS, Base::k, Base::table, Base::step_ends, Base::phase_ends, Base::nsteps, Base::step_start;
+    using Base::STATE_SIZE, Base::NOUTPUTS, Base::k, Base::table, Base::step_ends, Base::phase_ends, Base::nsteps, Base::step_start, Base::phase_start;
     template <int PHASE> using SystemOf = typename Base::template SystemOf<PHASE>;
 
     const double *trajectory;  // states recorded by the integration
@@ -125,8 +131,9 @@ struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
 
     // Transpose of what integrate_phase does after the last step: y_bar, from full_bar and the last row of output_bar
     template <class System, typename Real>
-    HOSTDEVICE void finish_phase_adjoint(const Wavenumber<Real> &wavenumber, int last, const double *full_bar, Real *y_bar) const {
+    HOSTDEVICE void finish_phase_adjoint(const Wavenumber<Real> &wavenumber, int last, double *full_bar, Real *y_bar) const {
         load_state<System>(full_bar, y_bar);
+        set_other_multipoles_adjoint<System>(full_bar, y_bar);
         if (last != nsteps()) return;
         Real y[System::NEXTENDED], rate[Content::NRATES], rate_bar[Content::NRATES], from_output[System::NEXTENDED];
         const double x = step_start(last);
@@ -162,16 +169,24 @@ struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
         store_state<System>(y_bar, full_bar);
     }
 
+    // From the last phase to the first one
+    template <bool WITH_TABLE>
+    struct RunPhase {
+        const AdjointMode &mode;
+        double *full_bar;
+        template <int INDEX>
+        HOSTDEVICE void run() const {
+            constexpr int PHASE = NPHASES - 1 - INDEX;
+            if constexpr (phase_exists<Content>(PHASE)) mode.template run_phase<WITH_TABLE, SystemOf<PHASE>>(mode.phase_start(PHASE), mode.phase_ends[PHASE], full_bar);
+        }
+    };
+
     // Sweep over all steps. initial_bar is overwritten.
     template <bool WITH_TABLE>
     HOSTDEVICE void run(double *initial_bar) const {
         double full_bar[STATE_SIZE];
         for (int i = 0; i < STATE_SIZE; i++) full_bar[i] = 0.;
-        run_phase<WITH_TABLE, SystemOf<4>>(phase_ends[3], phase_ends[4], full_bar);
-        run_phase<WITH_TABLE, SystemOf<3>>(phase_ends[2], phase_ends[3], full_bar);
-        run_phase<WITH_TABLE, SystemOf<2>>(phase_ends[1], phase_ends[2], full_bar);
-        run_phase<WITH_TABLE, SystemOf<1>>(phase_ends[0], phase_ends[1], full_bar);
-        run_phase<WITH_TABLE, SystemOf<0>>(0, phase_ends[0], full_bar);
+        repeat<0, NPHASES>(RunPhase<WITH_TABLE>{*this, full_bar});
         for (int i = 0; i < STATE_SIZE; i++) initial_bar[i] = full_bar[i];
     }
 
@@ -184,14 +199,20 @@ struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
         differentiate_step(Wavenumber<Real>(k), istep, work, y_bar);
     }
 
+    struct RunStep {
+        const AdjointMode &mode;
+        int istep;
+        template <int PHASE>
+        HOSTDEVICE void run() const {
+            if constexpr (phase_exists<Content>(PHASE)) {
+                if (istep >= mode.phase_start(PHASE) && istep < mode.phase_ends[PHASE]) mode.template run_step_as<SystemOf<PHASE>>(istep);
+            }
+        }
+    };
+
     // Derivatives of one step with respect to the table, after the sweep.
     HOSTDEVICE void run_step(int istep) const {
-        if (istep >= phase_ends[4]) return;
-        if (istep >= phase_ends[3]) run_step_as<SystemOf<4>>(istep);
-        else if (istep >= phase_ends[2]) run_step_as<SystemOf<3>>(istep);
-        else if (istep >= phase_ends[1]) run_step_as<SystemOf<2>>(istep);
-        else if (istep >= phase_ends[0]) run_step_as<SystemOf<1>>(istep);
-        else run_step_as<SystemOf<0>>(istep);
+        repeat<0, NPHASES>(RunStep{*this, istep});
     }
 };
 

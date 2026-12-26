@@ -30,9 +30,17 @@ struct Controller {
     }
 };
 
-// Steps of one phase. All variables count equally, with relative and absolute tolerances equal to tolerance, as in DISCO-EB. The exception is
-// massive neutrinos deep inside the horizon: their error is relative to the density contrast of cdm if this is larger, since they only matter through gravity.
-// Otherwise, most steps would follow their oscillations. They do not count in the number of variables, to not hide the errors of the others.
+// How much smaller errors have to be at a given k tau. Those made when the wavenumber enters the horizon, k tau = 1 to 16, make almost all the error on the
+// matter power spectrum.
+static double error_weight(double ktau) {
+    const double ratio = ktau / 4.;
+    return 1. + 300. / (ratio * ratio + 1. / (ratio * ratio));
+}
+
+// Steps of one phase. All variables count equally. Their error is relative to their size plus 1, or plus the largest perturbation when they are all smaller,
+// before the wavenumber enters the horizon: errors made at that time grow like the perturbations. The exception is massive neutrinos deep inside the horizon:
+// their error is relative to the density contrast of cdm if this is larger, since they only matter through gravity. Otherwise, most steps would follow their
+// oscillations. They do not count in the number of variables, to not hide the errors of the others.
 template <class Content, int PHASE>
 static void adapt_phase(double k, const Table<double, Content> &table, double end, double tolerance, double max_step, double &x, double &step, double *full, std::vector<double> &step_ends) {
     using System = typename Phase<double, Content, PHASE>::System;
@@ -46,11 +54,14 @@ static void adapt_phase(double k, const Table<double, Content> &table, double en
         const double used = std::min({controller.step, max_step, end - x});
         prepare_step(table, wavenumber, x, used, work);
         take_step(used, y, work);
-        double error = 0.;
+        double error = 0., largest = 0.;
+        for (int i = CDM; i < System::SIZE; i++) largest = std::max(largest, std::abs(work.end[i]));
+        const double weight = error_weight(work.rates[0][INVERSE_RATE] / work.rates[0][INVERSE_TAU]);
+        const double least = std::min(largest, 1.);
         for (int i = 0; i < System::SIZE; i++) {
             double size = std::max(std::abs(y[i]), std::abs(work.end[i]));
-            if (System::FLUID && i >= System::MASSIVE) size = std::max(size, std::abs(y[CDM]));
-            error += std::pow(work.stages[7][i] / (tolerance * (1. + size)), 2);
+            if (System::INSIDE_HORIZON && i >= System::MASSIVE) size = std::max(size, std::abs(y[CDM]));
+            error += std::pow(work.stages[7][i] / (tolerance * (least + size)) * weight, 2);
         }
         if (controller.accept(std::sqrt(error / System::MASSIVE), used)) {
             for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
@@ -63,7 +74,26 @@ static void adapt_phase(double k, const Table<double, Content> &table, double en
     step_ends.back() = end;
     step = std::min(controller.step, 0.05);  // the next phase starts from a slightly inconsistent state
     store_state<System>(y, full);
+    set_other_multipoles<System>(y, full);
 }
+
+template <class Content>
+struct AdaptPhases {
+    double k;
+    const Table<double, Content> &table;
+    const double *bounds;
+    double tolerance, max_step, *full;
+    std::vector<double> &step_ends;
+    int *phase_ends;
+    double &x, &step;
+
+    template <int PHASE>
+    void run() const {
+        const bool tight = Phase<double, Content, PHASE>::System::PHOTONS_TIGHTLY_COUPLED;
+        if constexpr (phase_exists<Content>(PHASE)) adapt_phase<Content, PHASE>(k, table, bounds[PHASE], tolerance, tight ? INFINITY : max_step, x, step, full, step_ends);
+        phase_ends[PHASE] = step_ends.size();
+    }
+};
 
 template <class Content>
 static py::tuple adapt_perturbations(const Array<double> &k, const Array<double> &values, const Array<double> &slopes, double start, double spacing,
@@ -85,20 +115,9 @@ static py::tuple adapt_perturbations(const Array<double> &k, const Array<double>
         for (int imode = nmodes - 1; imode >= 0; imode--) {
             double full[STATE_SIZE], x = x_data[imode], step = 1e-3;
             std::copy_n(initial_data + imode * STATE_SIZE, STATE_SIZE, full);
-            const double *bounds = bounds_data + imode * NPHASES;
-            int *ends = phase_data + imode * NPHASES;
-            std::vector<double> &step_ends = all_ends[imode];
             try {
-                adapt_phase<Content, 0>(k_data[imode], table, bounds[0], tolerance, INFINITY, x, step, full, step_ends);
-                ends[0] = step_ends.size();
-                adapt_phase<Content, 1>(k_data[imode], table, bounds[1], tolerance, INFINITY, x, step, full, step_ends);
-                ends[1] = step_ends.size();
-                adapt_phase<Content, 2>(k_data[imode], table, bounds[2], tolerance, max_step, x, step, full, step_ends);
-                ends[2] = step_ends.size();
-                adapt_phase<Content, 3>(k_data[imode], table, bounds[3], tolerance, max_step, x, step, full, step_ends);
-                ends[3] = step_ends.size();
-                adapt_phase<Content, 4>(k_data[imode], table, bounds[4], tolerance, max_step, x, step, full, step_ends);
-                ends[4] = step_ends.size();
+                repeat<0, NPHASES>(AdaptPhases<Content>{k_data[imode], table, bounds_data + imode * NPHASES, tolerance, max_step, full, all_ends[imode],
+                                                        phase_data + imode * NPHASES, x, step});
             }
             catch (const std::exception &) {
                 #pragma omp atomic write

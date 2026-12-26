@@ -25,6 +25,18 @@ HOSTDEVICE constexpr double state_weight(int s, int r) {
     return weights[s][r];
 }
 
+// Whether the state of stage s, or that at the end of the step, is that of stage s - 1 with only one more term. This saves operations.
+HOSTDEVICE constexpr bool extends_previous(int s) {return s > 5;}
+constexpr bool check_extends_previous() {
+    for (int s = 1; s <= END; s++) {
+        bool same = s > 1;
+        for (int r = 0; r < s - 1; r++) same = same && state_weight(s, r) == state_weight(s - 1, r);
+        if (same != extends_previous(s)) return false;
+    }
+    return true;
+}
+static_assert(check_extends_previous(), "extends_previous does not match the weights");
+
 // Weight of stage r in the right-hand side of stage s, times the step.
 HOSTDEVICE constexpr double stage_weight(int s, int r) {
     constexpr double weights[8][8] = {

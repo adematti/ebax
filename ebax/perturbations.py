@@ -39,30 +39,36 @@ def coefficients(background, thermodynamics):
 class PhaseSwitches:
     """Conditions at which the set of variables changes.
 
+    relativistic : redshift until which massive neutrinos follow massless ones.
     tight_k, tight_h : tight coupling ends when k / kappa' or aH / kappa' exceeds these values.
-    fluid : neutrinos become a fluid when k tau exceeds this value.
+    short : fewer multipoles of neutrinos are followed when k tau exceeds this value...
+    short_redshift : ... if this happens before this redshift, when massive neutrinos are fast.
+    small_scale : until today for wavenumbers above this value (1/Mpc), otherwise only until radiation is dropped.
     streaming : radiation is dropped when k tau exceeds this value and kappa' tau is below ``decoupling``...
     damping : ... or when k tau exceeds ``streaming`` and k / k_D exceeds this value, k_D being the damping wavenumber of the photons.
     """
+    relativistic: float = 5e4
     tight_k: float = 0.05
     tight_h: float = 0.02
-    fluid: float = 30.
-    streaming: float = 45.
+    short: float = 30.
+    short_redshift: float = 2000.
+    small_scale: float = 3.
+    streaming: float = 120.
     decoupling: float = 0.2
     damping: float = 4.
 
     def times(self, k, background, thermodynamics):
-        """ln(a) at which tight coupling ends, neutrinos become a fluid and radiation is dropped, for each wavenumber. 0 if never."""
+        """ln(a) at which tight coupling ends, fewer multipoles of neutrinos are needed and radiation is dropped, for each wavenumber. 0 if never."""
         ratio = 0.75 * background.densities['baryon'] / background.densities['photon']
         inverse_kd2 = cumulative_integral((ratio**2 / (1. + ratio) + 16. / 15.) / (6. * (1. + ratio) * thermodynamics.opacity * background.aH))
         early = slice(BEFORE_REIONIZATION)  # where the mean free path of photons increases
         lna, opacity = LNA[early], thermodynamics.opacity[early]
         loose = jnp.minimum(interpolate(self.tight_k / k, 1. / opacity, lna), interpolate(self.tight_h, background.aH[early] / opacity, lna))
-        fluid = interpolate(self.fluid / k, background.tau, LNA)
+        short = interpolate(self.short / k, background.tau, LNA)
         damped = interpolate((self.damping / k)**2, inverse_kd2, LNA)
         decoupling = interpolate(1. / self.decoupling, 1. / (opacity * background.tau[early]), lna)
         streaming = jnp.maximum(interpolate(self.streaming / k, background.tau, LNA), jnp.minimum(damped, decoupling))
-        return loose, fluid, streaming
+        return loose, short, streaming
 
 
 def initial_conditions(k, background, thermodynamics):
@@ -91,16 +97,26 @@ class StepGrid:
     when a switch moves past another one in a different cosmology, the phase between them is kept with a length ``MIN_LENGTH`` in ln(a).
     """
     MIN_LENGTH = 0.02
+    SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
     MAX_STEP = 0.2  # in ln(a), after tight coupling, for the interpolation between steps
 
-    def __init__(self, k, background, thermodynamics, tolerance=1e-4, switches=PhaseSwitches()):
+    def __init__(self, k, background, thermodynamics, tolerance=1e-3, switches=PhaseSwitches()):
         self.k, self.switches = np.asarray(k, dtype='f8'), switches
-        loose, fluid, streaming = (np.asarray(time) for time in switches.times(self.k, background, thermodynamics))
-        loose, fluid = np.minimum(loose, streaming), np.minimum(fluid, streaming)
-        # Phases: tight coupling, the same with a neutrino fluid, full hierarchies, the same with a neutrino fluid, streaming.
-        self.active = np.stack([np.ones(len(self.k), dtype=bool), fluid < loose, loose < fluid, np.maximum(loose, fluid) < streaming, streaming < 0.], axis=1)
+        loose, short, streaming = (np.asarray(time) for time in switches.times(self.k, background, thermodynamics))
         start, initial = initial_conditions(self.k, background, thermodynamics)
-        bounds = np.asarray(self.phase_bounds(background, thermodynamics))
+        massive = background.massive_neutrinos is not None
+        streaming = np.where(streaming < -self.SKIPPED_LENGTH, streaming, 0.)
+        loose = np.minimum(loose, streaming)
+        self.shortened = short < np.minimum(streaming, -np.log1p(switches.short_redshift))
+        relativistic, small_scale = -np.log1p(switches.relativistic), self.k > switches.small_scale
+        tight_early = self.shortened & (short < loose - self.SKIPPED_LENGTH)
+        tight_end = np.where(tight_early, short, loose)
+        # Whether each phase of include/ebax/integrate.h is used. There is some margin for the start, which depends on the cosmology.
+        first = np.asarray(start) < relativistic - 1. if massive else np.ones(len(self.k), dtype=bool)
+        second = ~first | (relativistic < tight_end - self.SKIPPED_LENGTH) if massive else ~first
+        self.active = np.stack([first, second, tight_early, ~self.shortened | (loose < short - self.SKIPPED_LENGTH), self.shortened & (np.maximum(loose, short) < streaming),
+                                (streaming < 0.) & ~(massive & small_scale), (streaming < 0.) & massive & small_scale], axis=1)
+        bounds = np.asarray(self.phase_bounds(start, background, thermodynamics))
         step_ends, self.phase_ends = library.CONTENTS[background.content].adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
                                                                                                   LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds, tolerance,
                                                                                                   self.MAX_STEP)
@@ -117,21 +133,23 @@ class StepGrid:
         """Number of steps of each wavenumber."""
         return self.phase_ends[:, -1]
 
-    def phase_bounds(self, background, thermodynamics):
+    def phase_bounds(self, start, background, thermodynamics):
         """ln(a) at the end of each phase, of shape (number of wavenumbers, NPHASES). Inactive phases end where the previous one does."""
-        loose, fluid, streaming = self.switches.times(self.k, background, thermodynamics)
-        ends = [jnp.where(self.active[:, 1], fluid, loose), loose, fluid, streaming, jnp.zeros(len(self.k))]
+        loose, short, streaming = self.switches.times(self.k, background, thermodynamics)
+        tight_end = jnp.where(self.active[:, 2], short, loose)
+        ends = [jnp.where(self.active[:, 1], -np.log1p(self.switches.relativistic), tight_end), tight_end, loose, jnp.where(self.shortened, short, streaming), streaming,
+                jnp.zeros(len(self.k)), jnp.zeros(len(self.k))]
         last = NPHASES - 1 - np.argmax(self.active[:, ::-1], axis=1)
         limit = jnp.zeros(len(self.k))
         for phase in range(NPHASES - 1, -1, -1):
             ends[phase] = jnp.where(phase >= last, 0., jnp.minimum(ends[phase], limit - self.MIN_LENGTH))
             limit = jnp.where(self.active[:, phase], ends[phase], limit)
-        for phase in range(1, NPHASES): ends[phase] = jnp.where(self.active[:, phase], ends[phase], ends[phase - 1])
+        for phase in range(NPHASES): ends[phase] = jnp.where(self.active[:, phase], ends[phase], ends[phase - 1] if phase > 0 else start)
         return jnp.stack(ends, axis=1)
 
     def step_ends(self, start, background, thermodynamics):
         """ln(a) at the end of each step, 0 after the last one. They are constant for the gradients."""
-        bounds = jax.lax.stop_gradient(self.phase_bounds(background, thermodynamics))
+        bounds = jax.lax.stop_gradient(self.phase_bounds(start, background, thermodynamics))
         edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.k), 1))], axis=1)
         rows = np.arange(len(self.k))[:, None]
         begin, end = edges[rows, self.phase], edges[rows, self.phase + 1]

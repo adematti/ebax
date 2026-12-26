@@ -16,7 +16,8 @@ execute_process(COMMAND "${Python_EXECUTABLE}" -c "from jax import ffi; print(ff
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 
 # The perturbations are compiled for each content of the universe, a struct of include/ebax/columns.h, and two precisions, in separate files to compile faster.
-# Each backend is a Python module, ebaxlib.cpu or ebaxlib.cuda.
+# Each backend is a Python module, ebaxlib.cpu or ebaxlib.cuda. A call of a host function on the GPU is an error: the compiler would only warn, and drop the code
+# that follows.
 function(add_backend backend extension)
     foreach(content Minimal Extended)
         foreach(precision standard double)
@@ -32,7 +33,7 @@ function(add_backend backend extension)
     foreach(target ${targets} ebax_${backend})
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${XLA_INCLUDE_DIR})
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -march=x86-64-v3 -ffast-math -fno-finite-math-only>
-                                                 $<$<COMPILE_LANGUAGE:CUDA>:-O3 -use_fast_math>)
+                                                 $<$<COMPILE_LANGUAGE:CUDA>:-O3 -use_fast_math --diag-error=20011,20013,20014,20015>)
         if(${backend} STREQUAL cpu)
             target_link_libraries(${target} PRIVATE OpenMP::OpenMP_CXX)
         endif()

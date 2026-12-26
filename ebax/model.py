@@ -65,7 +65,7 @@ class Model:
     precision : str, optional
         'standard' or 'double'.
     """
-    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, content='minimal', tolerance=1e-4, precision='standard', switches=PhaseSwitches()):
+    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, content='minimal', tolerance=1e-3, precision='standard', switches=PhaseSwitches()):
         if not jax.config.jax_enable_x64: raise RuntimeError("ebax needs jax.config.update('jax_enable_x64', True)")
         self.fiducial = DEFAULT_PARAMETERS[content]
         self.fiducial = self.update(fiducial or {})

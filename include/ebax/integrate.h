@@ -6,20 +6,29 @@
 
 namespace ebax {
 
-constexpr int NPHASES = 5;
+// Tight coupling: 0, with relativistic massive neutrinos, 1, and 2 well inside the horizon. Photon hierarchies: 3, and 4 well inside the horizon.
+// Radiation streaming: 5, and 6 for the smallest scales, much smaller than what massive neutrinos travel.
+constexpr int NPHASES = 7;
+constexpr int DOUBLE_IN_TIGHT_COUPLING = 3;  // phases in double precision, see Mode
 
 // Set of variables of each phase
 template <typename Real, class Content, int PHASE> struct Phase;
-template <typename Real, class Content> struct Phase<Real, Content, 0> {using System = Synchronous<Real, Content, 4, 3, 17>;};  // tight coupling
-template <typename Real, class Content> struct Phase<Real, Content, 1> {using System = Synchronous<Real, Content, 4, 3, 2>;};  // the same, fluid of massless neutrinos
-template <typename Real, class Content> struct Phase<Real, Content, 2> {using System = Synchronous<Real, Content, 12, 10, 17>;};
-template <typename Real, class Content> struct Phase<Real, Content, 3> {using System = Synchronous<Real, Content, 12, 10, 2>;};  // the same, fluid of massless neutrinos
-template <typename Real, class Content> struct Phase<Real, Content, 4> {using System = Synchronous<Real, Content, -1, -1, -1>;};  // streaming
+template <typename Real, class Content> struct Phase<Real, Content, 0> {using System = Synchronous<Real, Content, 4, 3, LONG, -1>;};
+template <typename Real, class Content> struct Phase<Real, Content, 1> {using System = Synchronous<Real, Content, 4, 3, LONG, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, 2> {using System = Synchronous<Real, Content, 4, 3, SHORT, SHORT>;};
+template <typename Real, class Content> struct Phase<Real, Content, 3> {using System = Synchronous<Real, Content, 12, 10, LONG, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, 4> {using System = Synchronous<Real, Content, 12, 10, SHORT, SHORT>;};
+template <typename Real, class Content> struct Phase<Real, Content, 5> {using System = Synchronous<Real, Content, -1, -1, -1, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, 6> {using System = Synchronous<Real, Content, -1, -1, -1, SHORT>;};
+
+// Phases 1 and 6 only differ from 0 and 5 by their massive neutrinos.
+template <class Content>
+HOSTDEVICE constexpr bool phase_exists(int phase) {return Content::NBINS > 0 || (phase != 1 && phase != 6);}
 
 // Layout of the state between phases: the variables of the largest system
 template <class Content>
 struct Layout {
-    using Full = typename Phase<double, Content, 2>::System;
+    using Full = typename Phase<double, Content, 3>::System;
     static constexpr int SIZE = Full::SIZE;
 
     // Position of a variable of a system
@@ -29,7 +38,8 @@ struct Layout {
         if (variable < System::POLARIZATION) return Full::PHOTON + variable - System::PHOTON;
         if (variable < System::NEUTRINO) return Full::POLARIZATION + variable - System::POLARIZATION;
         if (variable < System::MASSIVE) return Full::NEUTRINO + variable - System::NEUTRINO;
-        return Full::MASSIVE + variable - System::MASSIVE;
+        const int bin_size = System::RELATIVISTIC ? 1 : System::BIN_SIZE;
+        return Full::momentum((variable - System::MASSIVE) / bin_size) + (variable - System::MASSIVE) % bin_size;
     }
 };
 
@@ -44,6 +54,31 @@ template <class System, typename Real>
 HOSTDEVICE void store_state(const Real *y, double *full) {
     UNROLL
     for (int i = 0; i < System::SIZE; i++) full[Layout<typename System::Content>::template position<System>(i)] = y[i];
+}
+
+// At the end of a phase, the multipoles of massive neutrinos that it did not follow are those of massless ones if they are relativistic, and 0 otherwise.
+template <class System, typename Real>
+HOSTDEVICE void set_other_multipoles(const Real *y, double *full) {
+    using Full = typename Layout<typename System::Content>::Full;
+    UNROLL
+    for (int bin = 0; bin < System::Content::NBINS; bin++) {
+        UNROLL
+        for (int l = System::BIN_SIZE; l <= LONG; l++) full[Full::momentum(bin) + l] = System::RELATIVISTIC ? (double) y[System::NEUTRINO + l] : 0.;
+    }
+}
+
+// Its transpose. The derivatives with respect to the values that these multipoles had before the phase are 0.
+template <class System, typename Real>
+HOSTDEVICE void set_other_multipoles_adjoint(double *full_bar, Real *y_bar) {
+    using Full = typename Layout<typename System::Content>::Full;
+    UNROLL
+    for (int bin = 0; bin < System::Content::NBINS; bin++) {
+        UNROLL
+        for (int l = System::BIN_SIZE; l <= LONG; l++) {
+            if (System::RELATIVISTIC) y_bar[System::NEUTRINO + l] += (Real) full_bar[Full::momentum(bin) + l];
+            full_bar[Full::momentum(bin) + l] = 0.;
+        }
+    }
 }
 
 // Work arrays of a step. The state at each stage is only kept for the adjoint.
@@ -79,20 +114,22 @@ HOSTDEVICE void take_step(Real step, const Real *y, Workspace<System, KEEP_STATE
     Real u[System::NEXTENDED], rhs[SIZE], slope[SIZE];
     UNROLL_STAGES
     for (int stage = 0; stage <= NSTAGES; stage++) {
-        ELEMENTWISE
-        for (int i = 0; i < SIZE; i++) {
-            u[i] = y[i];
-            rhs[i] = Real(0);
+        if (!extends_previous(stage)) {
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) u[i] = y[i];
         }
+        ELEMENTWISE
+        for (int i = 0; i < SIZE; i++) rhs[i] = Real(0);
         UNROLL_STAGES
         for (int previous = 0; previous < stage; previous++) {
             const Real in_state = Real(state_weight(stage, previous)), in_rhs = stage < NSTAGES ? Real(stage_weight(stage < NSTAGES ? stage : 0, previous)) : Real(0);
             const Real *values = work.stages[previous];
-            ELEMENTWISE
-            for (int i = 0; i < SIZE; i++) {
-                u[i] += in_state * values[i];
-                rhs[i] += in_rhs * values[i];
+            if (previous == stage - 1 || !extends_previous(stage)) {
+                ELEMENTWISE
+                for (int i = 0; i < SIZE; i++) u[i] += in_state * values[i];
             }
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) rhs[i] += in_rhs * values[i];
         }
         if (stage == END) break;
         const Real *rate = work.rates[time_index(stage)];
@@ -157,6 +194,7 @@ struct Mode {
             for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
         }
         store_state<System>(y, full);
+        set_other_multipoles<System>(y, full);
         if (last == nsteps()) {
             Real *rate = work.rates[0];
             table.rates(wavenumber, step_start(last), rate);
@@ -166,14 +204,24 @@ struct Mode {
         }
     }
 
+    HOSTDEVICE int phase_start(int phase) const {return phase > 0 ? phase_ends[phase - 1] : 0;}
+
+    struct IntegratePhase {
+        const Mode &mode;
+        double *full;
+        Stored *output;
+        double *trajectory;
+        template <int PHASE>
+        HOSTDEVICE void run() const {
+            if constexpr (phase_exists<Content>(PHASE))
+                mode.template integrate_phase<SystemOf<PHASE>>(mode.phase_start(PHASE), mode.phase_ends[PHASE], full, output, trajectory);
+        }
+    };
+
     HOSTDEVICE void integrate(const double *initial, Stored *output, double *trajectory) const {
         double full[STATE_SIZE];
         for (int i = 0; i < STATE_SIZE; i++) full[i] = initial[i];
-        integrate_phase<SystemOf<0>>(0, phase_ends[0], full, output, trajectory);
-        integrate_phase<SystemOf<1>>(phase_ends[0], phase_ends[1], full, output, trajectory);
-        integrate_phase<SystemOf<2>>(phase_ends[1], phase_ends[2], full, output, trajectory);
-        integrate_phase<SystemOf<3>>(phase_ends[2], phase_ends[3], full, output, trajectory);
-        integrate_phase<SystemOf<4>>(phase_ends[3], phase_ends[4], full, output, trajectory);
+        repeat<0, NPHASES>(IntegratePhase{*this, full, output, trajectory});
     }
 };
 
