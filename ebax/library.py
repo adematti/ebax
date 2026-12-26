@@ -56,7 +56,7 @@ def perturbations(content, precision, k, values, slopes, start, initial, step_en
 
     Returns
     -------
-    Array of shape (number of wavenumbers, number of steps + 1, NOUTPUTS): density contrasts of cdm, baryons and massive neutrinos, if any, and their
+    Array of shape (number of wavenumbers, number of steps + 1, NOUTPUTS): see :class:`perturbations.Perturbations`, and their
     derivatives with respect to ln(a). That of massive neutrinos is relative to the density that they would have without mass.
     """
     return _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]

@@ -14,6 +14,15 @@ _KELVIN = 6.62607015e-34 * constants.light / constants.boltzmann  # from a level
 _THERMAL = 2. * np.pi * (9.1093837015e-31 / 6.62607015e-34) * (constants.boltzmann / 6.62607015e-34)
 
 
+def helium_fraction(omega_b, N_eff):
+    """Mass fraction of helium after nucleosynthesis: fit to PArthENoPE of the Planck 2015 papers, for a neutron lifetime of 880.3 s."""
+    species = N_eff - 3.046
+    nucleons = (0.2311 + 0.9502 * omega_b - 11.27 * omega_b**2 + species * (0.01356 + 0.008581 * omega_b - 0.1810 * omega_b**2)
+                + species**2 * (-0.0009795 - 0.001370 * omega_b + 0.01746 * omega_b**2))
+    # from the fraction of nucleons to that of the mass, with atomic masses
+    return nucleons * 4.00260325413 / (nucleons * 4.00260325413 + 4. * (1. - nucleons) * 1.00782503207)
+
+
 def _recombination_parameters(params):
     """Temperature of the CMB (K), density of hydrogen nuclei today (1/m^3), number of helium nuclei per hydrogen nucleus."""
     hydrogen = (1. - params['YHe']) * params['omega_b'] * constants.critical_density / constants.hydrogen_mass
@@ -115,10 +124,13 @@ class Thermodynamics:
         slopes = (end - begin + (1. - 2. * t) * w0 + t * (2. - 3. * t) * w1 + t**2 * (3. - 4. * t) * w2) / step
         return (values[:, 0], values[:, 1]), values[:, 2], slopes[:, 2]
 
-    def acoustic_scale(self, background):
-        """Redshift at which baryons decouple from photons, and the sound horizon at that time in Mpc."""
+    def acoustic_scales(self, background):
+        """Redshift at which baryons ('drag') or photons ('star') decouple, and the sound horizon at that time in Mpc."""
         ratio = 0.75 * background.densities['baryon'] / background.densities['photon']
-        depth = cumulative_integral((self.opacity / ratio / background.aH)[::-1])[::-1]  # from today: it is huge at early times
         horizon = 1. / (np.sqrt(3.) * background.aH[0]) + cumulative_integral(1. / (background.aH * jnp.sqrt(3. * (1. + ratio))))
-        lna = interpolate(-1., -depth, LNA)
-        return jnp.exp(-lna) - 1., interpolate(lna, LNA, horizon)
+        scales = {}
+        for name, rate in {'drag': self.opacity / ratio, 'star': self.opacity}.items():
+            depth = cumulative_integral((rate / background.aH)[::-1])[::-1]  # from today: it is huge at early times
+            lna = interpolate(-1., -depth, LNA)
+            scales[name] = jnp.exp(-lna) - 1., interpolate(lna, LNA, horizon)
+        return scales

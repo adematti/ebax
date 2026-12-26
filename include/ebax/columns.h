@@ -57,7 +57,7 @@ struct Minimal {
     static constexpr int NBINS = 0, LMASSIVE = -1;
     static constexpr bool DARK_ENERGY = false;
     static constexpr int NCOLUMNS = MINIMAL_NCOLUMNS, NRATIOS = 0, NRATES = NCOLUMNS;
-    static constexpr int NOBSERVED = 2;  // density contrasts of cdm and baryons
+    static constexpr int NOBSERVED = 3;  // density contrasts of cdm and baryons, and eta
 
     HOSTDEVICE static constexpr int power(int column) {return wavenumber_power(column);}
     HOSTDEVICE static constexpr Ratio ratio(int) {return {UNIT, UNIT, 0.};}
@@ -70,7 +70,7 @@ struct Extended {
     static constexpr int SPEED = STREAMING_SPEED + NBINS, INVERSE_SPEED = SPEED + NBINS;  // v and 1 / v in the first bin, then the others
     static constexpr int NCOLUMNS = INVERSE_SPEED + NBINS, NRATIOS = 2, NRATES = NCOLUMNS + NRATIOS;
     static constexpr int DARK_RESPONSE = NCOLUMNS, DARK_SUPPRESSION = NCOLUMNS + 1;
-    static constexpr int NOBSERVED = 3;  // and that of massive neutrinos, relative to their density without mass
+    static constexpr int NOBSERVED = 4;  // and the density contrast of massive neutrinos, relative to their density without mass
     static constexpr double DARK_SCALE2 = 0.16;  // square of the scale below which dark energy is smooth, relative to the Hubble radius: c_Gamma^2
 
     HOSTDEVICE static constexpr int power(int column) {return column >= STREAMING_SPEED && column < SPEED ? 1 : wavenumber_power(column);}

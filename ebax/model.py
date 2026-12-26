@@ -24,18 +24,27 @@ class Solution:
 
         massive_neutrinos : whether matter includes them, or only cdm and baryons.
         """
-        params, background = self.params, self.background
-        lna = -jnp.log1p(jnp.atleast_1d(jnp.asarray(z, dtype='f8')))
-        species = ['cdm', 'baryon']
-        weights = [background.densities[name] for name in species]  # of the contrasts
-        if massive_neutrinos and background.massive_neutrinos is not None:
-            species.append('massive_neutrino')
-            weights.append(background.massive_neutrinos.density_massless)
-        density = interpolate(lna, LNA, sum(background.densities[name] for name in species))
-        weights = jnp.stack([interpolate(lna, LNA, weight) / density for weight in weights], axis=-1)
-        delta = jnp.sum(weights[:, None, :] * self.perturbations.at(lna)[..., :len(species)], axis=-1)
+        params = self.params
         primordial = params['A_s'] * (self.k / params['k_pivot'])**(params['n_s'] - 1.)
-        return 2. * np.pi**2 / self.k**3 * primordial * delta**2
+        return 2. * np.pi**2 / self.k**3 * primordial * self.contrasts(z)['delta_m' if massive_neutrinos else 'delta_cb']**2
+
+    def contrasts(self, z=0.):
+        """Perturbations at the wavenumbers of the model, for a unit curvature perturbation, each of shape (len(z), len(k)).
+
+        delta_cdm, delta_b, delta_cb, delta_ncdm, delta_m : density contrasts of cdm, baryons, both, massive neutrinos, and all of them, in the synchronous gauge.
+        theta_cdm, theta_b, theta_cb : divergences of the velocities in the Newtonian gauge, divided by the conformal Hubble rate.
+        """
+        densities, massive_neutrinos = self.background.densities, self.background.massive_neutrinos
+        lna = -jnp.log1p(jnp.atleast_1d(jnp.asarray(z, dtype='f8')))
+        values, slopes = self.perturbations.at(lna)
+        baryons = self.params['omega_b'] / (self.params['omega_b'] + self.params['omega_cdm'])
+        contrasts = {'delta_cdm': values[..., 0], 'delta_b': values[..., 1], 'theta_cdm': 3. * slopes[..., 2] - slopes[..., 0], 'theta_b': 3. * slopes[..., 2] - slopes[..., 1]}
+        contrasts |= {f'{name}_cb': (1. - baryons) * contrasts[f'{name}_cdm'] + baryons * contrasts[f'{name}_b'] for name in ['delta', 'theta']}
+        if massive_neutrinos is None: return contrasts | {'delta_m': contrasts['delta_cb']}
+        cdm_baryon, massive, massless = (interpolate(lna, LNA, density)[:, None] for density in
+                                         [densities['cdm'] + densities['baryon'], densities['massive_neutrino'], massive_neutrinos.density_massless])
+        perturbation = massless * values[..., 3]
+        return contrasts | {'delta_ncdm': perturbation / massive, 'delta_m': (cdm_baryon * contrasts['delta_cb'] + perturbation) / (cdm_baryon + massive)}
 
 
 class Model:

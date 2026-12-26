@@ -19,7 +19,7 @@ Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in si
 
 In double precision, one cosmology takes 13 ms (`minimal`) or 56 ms (`extended`).
 
-Not there yet: CMB spectra, a cosmoprimo engine.
+The engine `ebax` of cosmoprimo gives access to P(k), to velocities and to the sound horizon. Not there yet: CMB spectra.
 
 ## Use
 
@@ -41,8 +41,11 @@ solution = model({'m_ncdm': 0.1, 'N_ncdm': 3., 'w0_fld': -0.8, 'wa_fld': -0.7})
 solution.matter_power(0.5), solution.matter_power(0.5, massive_neutrinos=False)  # of matter, and of cdm and baryons
 ```
 
-Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS[content]`. The helium fraction `YHe` is one of them: it is not
-computed from nucleosynthesis.
+Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS[content]`. The helium fraction `YHe` is one of them:
+`ebax.thermodynamics.helium_fraction(omega_b, N_eff)` gives its value from nucleosynthesis.
+
+`solution.contrasts(z)` gives the density contrasts and velocities of each species, and `solution.thermodynamics.acoustic_scales(solution.background)`
+the redshifts at which baryons and photons decouple, with the sound horizon at these times.
 
 ## Layout
 

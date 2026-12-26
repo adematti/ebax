@@ -156,17 +156,19 @@ struct Synchronous {
         }
     }
 
-    // What is kept of the state: density contrasts, that of massive neutrinos being X_0, then their derivatives with respect to ln(a)
+    // What is kept of the state: density contrasts of cdm and baryons, eta, X_0, then their derivatives with respect to ln(a)
     static constexpr void outputs(TermList &term) {
         term(0, UNIT, 1., CDM);
         term(1, UNIT, 1., BARYON);
+        term(2, UNIT, 1., ETA);
         term(NOBSERVED, UNIT, -0.5, H);
         term(NOBSERVED + 1, UNIT, -0.5, H);
         term(NOBSERVED + 1, INVERSE_RATE, -1., VELOCITY);
+        term(NOBSERVED + 2, UNIT, 1., E);
         if constexpr (MASSIVE_NEUTRINOS) {
-            term(2, UNIT, 1., X0);
+            term(3, UNIT, 1., X0);
             // conservation of energy
-            const int target = NOBSERVED + 2;
+            const int target = NOBSERVED + 3;
             term(target, UNIT, 1., X0);
             for (int bin = 0; bin < Content::NBINS; bin++) term(target, Content::SPEED + bin, -Content::weight(bin), MASSIVE + bin * BIN_SIZE);
             term(target, INVERSE_RATE, -1., X1);

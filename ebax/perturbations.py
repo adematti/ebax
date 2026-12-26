@@ -141,9 +141,13 @@ class StepGrid:
 @jax.tree_util.register_dataclass
 @dataclass
 class Perturbations:
-    """Density contrasts, for a unit curvature perturbation, at the start of each step and after the last one."""
+    """Perturbations, for a unit curvature perturbation, at the start of each step and after the last one.
+
+    They are the density contrasts of cdm and baryons in the synchronous gauge, the metric perturbation eta, and the density contrast of massive neutrinos,
+    if any, relative to their density without mass.
+    """
     lna: jax.Array  # of shape (number of wavenumbers, number of steps + 1)
-    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 2 or 3): cdm, baryons, and massive neutrinos relative to their density without mass
+    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 3 or 4)
     slopes: jax.Array  # derivatives with respect to ln(a)
 
     @classmethod
@@ -157,12 +161,18 @@ class Perturbations:
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=values, slopes=slopes)
 
     def at(self, lna):
-        """Density contrasts at the given ln(a), with a cubic interpolation between steps, of shape (len(lna), number of wavenumbers, 2 or 3)."""
+        """Perturbations at the given ln(a), with a cubic interpolation between steps, and their derivatives with respect to ln(a).
+
+        Each is of shape (len(lna), number of wavenumbers, 3 or 4).
+        """
         def between_steps(target, nodes, values, slopes):
             index = jnp.clip(jnp.searchsorted(nodes, target, side='left', method='scan_unrolled'), 1, len(nodes) - 1)
             step = nodes[index] - nodes[index - 1]
             t = (target - nodes[index - 1]) / step
-            return ((1. + 2. * t) * (1. - t)**2 * values[index - 1] + t * (1. - t)**2 * step * slopes[index - 1]
-                    + t**2 * (3. - 2. * t) * values[index] + t**2 * (t - 1.) * step * slopes[index])
+            value = ((1. + 2. * t) * (1. - t)**2 * values[index - 1] + t * (1. - t)**2 * step * slopes[index - 1]
+                     + t**2 * (3. - 2. * t) * values[index] + t**2 * (t - 1.) * step * slopes[index])
+            slope = (6. * t * (1. - t) * (values[index] - values[index - 1]) / step + (1. - t) * (1. - 3. * t) * slopes[index - 1]
+                     + t * (3. * t - 2.) * slopes[index])
+            return value, slope
 
         return jax.vmap(jax.vmap(between_steps, in_axes=(None, 0, 0, 0)), in_axes=(0, None, None, None))(jnp.atleast_1d(lna), self.lna, self.values, self.slopes)
