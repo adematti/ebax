@@ -85,7 +85,7 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 | `include/ebax/linear.h`, `solver.h` | generated from the list of terms: products with the matrix of the equations, its transpose and its derivatives; linear solve |
 | `include/ebax/table.h` | interpolation of the functions of time |
 | `include/ebax/integrate.h`, `adjoint.h` | phases of the integration and time stepping, and the gradient of the integration |
-| `include/ebax/recombination.h` | RECFAST 1.5.2 equations, their integration and its gradient |
+| `include/ebax/recombination.h` | RECFAST 1.5.2 equations with corrections fitted to CosmoRec, their integration and its gradient |
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
 | `include/ebax/calls.h` | arrays exchanged with JAX |
 | `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above. Bessel functions, on the CPU, in `cpu/src/bessel.h` |
@@ -133,5 +133,5 @@ export PYTHONPATH=$PWD:$SCRATCH/ebax_build:$PYTHONPATH
 ## Credits
 
 The integration method is Rodas5P (Steinebach 2023), with coefficients taken from modax. The recombination equations are those of RECFAST, by way of
-DISCO-EB; the licence of RECFAST is in `include/ebax/recombination.h`. The approximations follow CLASS (Blas, Lesgourgues & Tram 2011).
+DISCO-EB; the licence of RECFAST is in `include/ebax/recombination.h`. The corrections to them, fitted to CosmoRec, are those of CAMB 2 (Lewis 2026, arXiv:2607.14854). The approximations follow CLASS (Blas, Lesgourgues & Tram 2011).
 The lensed spectra follow Challinor & Lewis (2005); the idea to transform only the difference with the spectra before lensing comes from DISCO-CMB.

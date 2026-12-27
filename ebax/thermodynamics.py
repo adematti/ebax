@@ -1,4 +1,4 @@
-"""Recombination (RECFAST 1.5.2, in include/ebax/recombination.h), reionization, and the quantities that depend on the free electrons."""
+"""Recombination (RECFAST with the corrections of CAMB 2, fitted to CosmoRec, in include/ebax/recombination.h), reionization, and the quantities that depend on the free electrons."""
 from dataclasses import dataclass
 
 import jax

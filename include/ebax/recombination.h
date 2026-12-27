@@ -1,5 +1,6 @@
 #pragma once
 // Recombination of hydrogen and helium with the equations of RECFAST 1.5.2, integrated by Rodas5P on given steps.
+// The corrections to these equations are those of CAMB 2, fitted to CosmoRec (Lewis 2026, arXiv:2607.14854, section V.2).
 //
 // The equations follow the original RECFAST code, by way of its Python version in DISCO-EB. RECFAST is distributed under this licence:
 //
@@ -37,7 +38,10 @@ constexpr double HE_2P_TRIPLET = 1.690871466e7, HE_2S_TRIPLET = 1.5985597526e7, 
 constexpr double EINSTEIN_SINGLET = 1.798287e9, EINSTEIN_TRIPLET = 177.58;
 constexpr double PHOTOIONIZATION_SINGLET = 1.436289e-22, PHOTOIONIZATION_TRIPLET = 1.484872e-22;  // of hydrogen, at the helium lines
 constexpr double KELVIN = PLANCK * LIGHT / BOLTZMANN;  // from a level in 1/m to K
-constexpr double FUDGE = 1.125;
+// Corrections fitted to CosmoRec: recombination coefficient of hydrogen, and two Gaussians in ln(1 + z) for the escape of Lyman alpha photons
+constexpr double FUDGE = 1.125, FUDGE_HE = 0.84724;
+constexpr double GAUSS_AMPLITUDE1 = -0.139527, GAUSS_CENTER1 = 7.281306, GAUSS_WIDTH1 = 0.163897;
+constexpr double GAUSS_AMPLITUDE2 = 0.0729892, GAUSS_CENTER2 = 6.766704, GAUSS_WIDTH2 = 0.278583;
 constexpr double THERMAL = 2. * PI * (ELECTRON_MASS / PLANCK) * (BOLTZMANN / PLANCK);  // (THERMAL T)^1.5 is the density of electron states
 
 constexpr int NPARAMETERS = 3;
@@ -65,6 +69,13 @@ HOSTDEVICE Number escape_probability(const Number &depth) {
     return 1. - depth * (1. / 2. - depth * (1. / 6. - depth * (1. / 24. - depth * (1. / 120.))));
 }
 
+// Factor of the recombination rate of helium, fitted to CosmoRec for 1500 < z < 3000. Helium is in equilibrium before, and neutral after.
+template <typename Number>
+HOSTDEVICE Number helium_rate_correction(const Number &redshift1) {
+    const Number u = (redshift1 - 1. - 1968.1135) / 774.03124, u2 = u * u;
+    return 1. + (0.07805481 + 0.8993687 * u - 3.063897 * u2) / (1. + 3.752520 * u2 + 18.12676 * u2 * u2);
+}
+
 // Derivative of the variables with respect to ln(a). hubble is in 1/s. Without helium, its fraction is constant.
 template <typename Number, typename Scalar>
 HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_helium, const Number &lna, const Number &hubble, const Number *y, Number *out) {
@@ -81,8 +92,8 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     const Number log_temperature = logarithm(temperature / 1e4);
     const Number down = 4.309e-19 * exponential(-0.6166 * log_temperature) / (1. + 0.6703 * exponential(0.5300 * log_temperature));
     const Number up = down * states * exponential((H_ALPHA - H_ION) * inverse_temperature);
-    const Number gauss1 = (-lna - 7.28) / 0.18, gauss2 = (-lna - 6.73) / 0.33;
-    const Number escape = (1. - 0.14 * exponential(-gauss1 * gauss1) + 0.079 * exponential(-gauss2 * gauss2))
+    const Number gauss1 = (-lna - GAUSS_CENTER1) / GAUSS_WIDTH1, gauss2 = (-lna - GAUSS_CENTER2) / GAUSS_WIDTH2;
+    const Number escape = (1. + GAUSS_AMPLITUDE1 * exponential(-gauss1 * gauss1) + GAUSS_AMPLITUDE2 * exponential(-gauss2 * gauss2))
                           * inverse_hubble / (8. * PI * H_ALPHA * H_ALPHA * H_ALPHA) * hydrogen_density * neutral_H;
     const Number two_photon = 1. + escape * TWO_PHOTON_H;
     out[HYDROGEN] = -(electrons * x_H * hydrogen_density * down - up * neutral_H * exponential(-H_ALPHA * inverse_temperature))
@@ -110,7 +121,7 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     constexpr double SQRT_PI = 1.7724538509055160273;
     constexpr double LINE_SINGLET = 3. * EINSTEIN_SINGLET / (SQRT_PI * PHOTOIONIZATION_SINGLET * 8. * PI * LIGHT * HE_2P * HE_2P * HE_2P);
     constexpr double LINE_TRIPLET = 3. * EINSTEIN_TRIPLET / (SQRT_PI * PHOTOIONIZATION_TRIPLET * 8. * PI * LIGHT * HE_2P_TRIPLET * HE_2P_TRIPLET * HE_2P_TRIPLET);
-    const Number continuum_singlet = EINSTEIN_SINGLET / (1. + 0.36 * exponential(0.86 * (logarithm(LINE_SINGLET) + log_ratio)));
+    const Number continuum_singlet = EINSTEIN_SINGLET / (1. + 0.36 * exponential(FUDGE_HE * (logarithm(LINE_SINGLET) + log_ratio)));
     const Number continuum_triplet = EINSTEIN_TRIPLET / 3. / (1. + 0.66 * exponential(0.9 * (logarithm(LINE_TRIPLET) + log_ratio)));
     const Number escape_singlet = escape_probability(EINSTEIN_SINGLET * 3. / (8. * PI * HE_2P * HE_2P * HE_2P) * neutral_density * inverse_hubble);
     const Number escape_triplet = escape_probability(EINSTEIN_TRIPLET * 3. / (8. * PI * HE_2P_TRIPLET * HE_2P_TRIPLET * HE_2P_TRIPLET) * neutral_density * inverse_hubble);
@@ -120,7 +131,7 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     const Number triplet_rate = (EINSTEIN_TRIPLET * escape_triplet + continuum_triplet) * exponential((HE_2S_TRIPLET - HE_2P_TRIPLET) * inverse_temperature);
     const Number triplet = (electrons * x_He * hydrogen_density * down_triplet - 3. * up_triplet * neutral_He * exponential(-HE_2S_TRIPLET * inverse_temperature))
                            * triplet_rate / (up_triplet + triplet_rate + 1e-30);
-    out[HELIUM] = -(singlet + triplet) * inverse_hubble;
+    out[HELIUM] = -(singlet + triplet) * helium_rate_correction(redshift1) * inverse_hubble;
 }
 
 using rodas5p::NTIMES;
