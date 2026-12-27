@@ -3,11 +3,15 @@
 An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers. It is meant to run chains with a few ms per cosmology on a
 GPU, and to be easy to extend.
 
-**Status (2026-12-26).** From cosmological parameters to the linear matter power spectrum, for a flat universe, with two contents:
+**Status (2026-12-27).** From cosmological parameters to the linear matter power spectrum and to the spectra of the CMB, for a flat universe, with two contents:
 
 - `minimal`: massless neutrinos and a cosmological constant. P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc.
 - `extended`: massive neutrinos and dark energy with w = w0 + wa (1 - a), which may cross -1. P(k) is within 0.11% of CLASS without its fluid approximation
   for neutrinos, for 0 < z < 2, up to 3 x 0.2 eV.
+
+The lensed spectra of the CMB are within 3e-4 of CLASS for TT and EE up to l = 7000, and 1e-4 for TE (mean difference in wide ranges of l), and the spectrum of the
+lensing potential is within 0.1% for 30 < L < 9500. Such differences are those between CLASS and CAMB. Between l = 7000 and 9500, TT and EE are within 0.15% of CAMB. There,
+the comparison needs a reference with at least 4000 multipoles beyond the last one for lensing: CLASS with 2500 is 1% too low in EE at l = 9500.
 
 Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in single precision (2026-12-26). Gradients are in reverse mode only.
 
@@ -19,7 +23,10 @@ Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in si
 
 In double precision, one cosmology takes 11 ms (`minimal`) or 27 ms (`extended`).
 
-The engine `ebax` of cosmoprimo gives access to P(k), to velocities and to the sound horizon. Not there yet: CMB spectra.
+The spectra of the CMB up to l = 9500 take about 0.5 s on 64 CPU threads, 1.3 s with their gradient (`extended`, measured with half the present margin for lensing). They have not been timed on a GPU yet.
+
+The engine `ebax` of cosmoprimo gives access to P(k), to velocities, to the sound horizon and to the spectra of the CMB, with the non-linear corrections of HMcode-2020.
+Not there yet: curvature, tensor modes, and the correlation of the lensing potential with temperature and polarization.
 
 ## Use
 
@@ -41,6 +48,12 @@ solution = model({'m_ncdm': 0.1, 'N_ncdm': 3., 'w0_fld': -0.8, 'wa_fld': -0.7})
 solution.matter_power(0.5), solution.matter_power(0.5, massive_neutrinos=False)  # of matter, and of cdm and baryons
 ```
 
+```python
+model = Model(content='extended', ell_max=4000)
+spectra = model.cmb(model({'h': 0.67}))
+spectra['lensed']['tt'], spectra['unlensed']['pp']  # C_l for l = 2, 3, ..., without units: 'tt', 'ee', 'te', and 'bb' or the lensing potential 'pp'
+```
+
 Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS[content]`. The helium fraction `YHe` is one of them:
 `ebax.thermodynamics.helium_fraction(omega_b, N_eff)` gives its value from nucleosynthesis.
 
@@ -54,7 +67,10 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 | `ebax/background.py` | expansion, on a grid of ln(a) |
 | `ebax/thermodynamics.py` | recombination, reionization, opacity, baryon sound speed, drag epoch |
 | `ebax/perturbations.py` | coefficients of the equations, phases of the integration, initial conditions, choice of the steps |
-| `ebax/model.py` | the whole calculation, and the power spectrum |
+| `ebax/harmonic.py` | spectra of the CMB: visibility, sources, integrals over the line of sight and the wavenumber |
+| `ebax/lensing.py` | spectrum of the lensing potential, lensed spectra |
+| `ebax/interpolation.py` | interpolation in wavenumber and multipole |
+| `ebax/model.py` | the whole calculation, and the matter power spectrum |
 | `ebax/library.py` | the compiled solvers as JAX functions, with their gradients |
 | `include/ebax/synchronous.h` | perturbation equations, as a list of terms |
 | `include/ebax/columns.h` | what the universe contains, and the functions of time that enter the equations |
@@ -64,8 +80,8 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 | `include/ebax/recombination.h` | RECFAST 1.5.2 equations, their integration and its gradient |
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
 | `include/ebax/calls.h` | arrays exchanged with JAX |
-| `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above |
-| `tools/neutrino_constants.py` | computes the constants of neutrinos in `columns.h` |
+| `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above. Bessel functions, on the CPU, in `cpu/src/bessel.h` |
+| `tools/` | computes the constants of neutrinos and photons in `columns.h` |
 
 ## Method
 
@@ -77,6 +93,8 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 - Neutrinos follow a hierarchy that stops at l = 12 near the horizon and at l = 4 well inside it. A damping of the last multipoles absorbs what flows to them,
   as if the hierarchies were infinite. Massive neutrinos have one for each of 3 momenta, until today; they follow massless ones as long as they are
   relativistic. The fluid approximation of CLASS would save variables, but it changes P(k) by up to 0.08% for 0.06 eV, 0.3% for 3 x 0.1 eV and 0.6% for 3 x 0.2 eV.
+- Photons have 12 multipoles for temperature and 10 for polarization, also with an absorbing end. With the usual cut, the reflection at the last multipole changes the
+  spectrum of the polarization of the CMB before lensing by 4% at l = 6500, and by 0.2% after lensing.
 - Dark energy follows the parameterized post-Friedmann prescription, as in CLASS with `use_ppf`.
 - The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase. The tolerance is 150 times smaller when
   the wavenumber enters the horizon, where almost all the error on P(k) is made. This error is 1e-4 at the fiducial cosmology with the default tolerance, and
@@ -84,6 +102,12 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 - Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU.
 - The heating of baryons by reionization is neglected.
+- The CMB needs 193 wavenumbers: transfer functions are integrals over the line of sight of sources that are smooth in k, and that are interpolated by Chebyshev
+  polynomials. Bessel functions are tabulated once, on a grid of distances and wavenumbers that is stretched with the distance to the CMB, which leaves their
+  argument k chi unchanged. The gradient follows this stretching: with a fixed grid, it would be the sum of large terms that almost cancel out.
+- The spectrum of the lensing potential is an exact integral below L = 15, and the Limber approximation above, which is then accurate to 0.25% at worst, and to 0.01% beyond
+  L = 30. Beyond 2 /Mpc, k^2 times the potential is a linear function of ln(k).
+- Lensing goes through correlation functions on the sphere, in double precision, for the difference with the spectra before lensing only.
 - The gradient is that of the operations of the integration, taken backwards. Its cost does not depend on the number of parameters. The positions of
   the steps and of the switches between sets of variables are constant for it: they only change the result by the error of the integration.
 
@@ -102,3 +126,4 @@ export PYTHONPATH=$PWD:$SCRATCH/ebax_build:$PYTHONPATH
 
 The integration method is Rodas5P (Steinebach 2023), with coefficients taken from modax. The recombination equations are those of RECFAST, by way of
 DISCO-EB; the licence of RECFAST is in `include/ebax/recombination.h`. The approximations follow CLASS (Blas, Lesgourgues & Tram 2011).
+The lensed spectra follow Challinor & Lewis (2005); the idea to transform only the difference with the spectra before lensing comes from DISCO-CMB.

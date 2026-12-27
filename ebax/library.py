@@ -23,6 +23,8 @@ for _platform, _module in {'cpu': cpu, 'CUDA': cuda}.items():
 #: Sizes of the arrays, and choice of the steps, for each content of the universe, see background.py
 CONTENTS = {'minimal': cpu.minimal, 'extended': cpu.extended}
 RECOMBINATION_NOUTPUTS, RECOMBINATION_NINPUTS = 12, 13
+#: Positions within a step, from 0 to 1, where the perturbations are given
+STEP_NODES = np.array(cpu.STEP_NODES)
 PRECISIONS = {'standard': jnp.float32, 'double': jnp.float64}
 
 
@@ -65,8 +67,8 @@ def _output_tangent(adjoint, output, *tangents):
 def _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
     nmodes, max_steps = step_ends.shape
     # a trajectory without rows is not recorded
-    outputs = [((nmodes, max_steps + 1, CONTENTS[content].NOUTPUTS), PRECISIONS[precision]),
-               ((nmodes, max_steps + 1 if record else 0, CONTENTS[content].STATE_SIZE), jnp.float64)]
+    outputs = [((nmodes, max_steps, len(STEP_NODES), CONTENTS[content].NOUTPUTS), PRECISIONS[precision]),
+               ((nmodes, max_steps if record else 0, CONTENTS[content].STATE_SIZE), jnp.float64)]
     return _call(f'perturbations_{content}_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
 
 
@@ -86,8 +88,8 @@ def perturbations(content, precision, k, values, slopes, start, initial, step_en
 
     Returns
     -------
-    Array of shape (number of wavenumbers, number of steps + 1, NOUTPUTS): see :class:`perturbations.Perturbations`, and their
-    derivatives with respect to ln(a). That of massive neutrinos is relative to the density that they would have without mass.
+    Array of shape (number of wavenumbers, number of steps, len(STEP_NODES), NOUTPUTS), see :class:`perturbations.Perturbations`. There are zeros after the last
+    step.
     """
     return _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
 

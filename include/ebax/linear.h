@@ -4,9 +4,10 @@
 // A is a sum of constant sparse matrices times functions of time, the rates (see table.h). A system declares its terms in three functions:
 //   sums(term), for a few global quantities that are combinations of the variables and of the sums declared before: the metric, ...
 //   equations(term), for the derivatives of the variables, from the variables and the sums,
-//   outputs(term), for what is kept of the state.
+//   outputs(term), for what is kept, from the variables, the sums and the outputs declared before.
 // term(target, column, factor, source) stands for target += factor * rate[column] * source, and column UNIT for a rate of 1. Sums are numbered after
-// the variables, and vectors called extended hold both. The lists of terms are known to the compiler, which sees plain arithmetic.
+// the variables, and vectors called extended hold both; outputs are numbered after the sums. The lists of terms are known to the compiler, which sees plain
+// arithmetic.
 #include "table.h"
 
 namespace ebax {

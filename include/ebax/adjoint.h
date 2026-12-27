@@ -10,22 +10,38 @@
 
 namespace ebax {
 
-// Transpose of observe and complete: derivatives with respect to the variables, in the extended vector y_bar. WITH_TABLE adds those with respect to the rates.
-template <bool WITH_TABLE, class System, typename Real, typename Stored>
-HOSTDEVICE void observe_adjoint(const Real *rate, const Real *y, const Stored *output_bar, Real *y_bar, Real *rate_bar) {
-    Real z[System::NOUTPUTS];
-    UNROLL
-    for (int i = 0; i < System::NOUTPUTS; i++) z[i] = (Real) output_bar[i];
-    set_zero<System::NEXTENDED>(y_bar);
-    for_each_term<Outputs<System>>(TransposedProduct<Outputs<System>, Real>{rate, z, y_bar});
-    complete_adjoint<System>(rate, y_bar);
-    if constexpr (WITH_TABLE) {
-        for_each_term<Outputs<System>>(Sensitivity<Outputs<System>, Real>{y, z, rate_bar});
-        for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y, y_bar, rate_bar});
-    }
-}
+// Transpose of observe_node, given the derivatives output_bar with respect to the outputs at all nodes: derivatives with respect to the variables at this node, in
+// node_bar, and to those at the start of the step. WITH_TABLE adds those with respect to the rates at this node.
+template <class System, bool WITH_TABLE, typename Stored>
+struct ObserveAdjoint {
+    using Real = typename System::Real;
+    const Workspace<System, WITH_TABLE> &work;
+    const Stored *output_bar;
+    Real (*node_bar)[System::NOBSERVED], *start_bar, (*rate_bar)[System::Content::NRATES];
 
-// Transpose of take_step and observe: y_bar, for the state at the end of the step, becomes that at its start. WITH_TABLE adds the derivatives with respect
+    template <int NODE>
+    HOSTDEVICE void run() const {
+        const Real *rate = work.rates[rodas5p::node_stage(NODE)];
+        Real *y_bar = node_bar[NODE];
+        set_zero<System::NOBSERVED>(y_bar);
+        UNROLL
+        for (int i = 0; i < System::NOUTPUTS; i++) y_bar[System::OUTPUT + i] = (Real) output_bar[NODE * System::NOUTPUTS + i];
+        for_each_term<Outputs<System>>(TransposedProduct<Outputs<System>, Real>{rate, y_bar, y_bar});
+        complete_adjoint<System>(rate, y_bar);
+        if constexpr (WITH_TABLE) {
+            Real y[System::NOBSERVED], *bar = rate_bar[NODE];
+            observe_node<System, NODE>(work, y);
+            set_zero<System::Content::NRATES>(bar);
+            for_each_term<Outputs<System>>(Sensitivity<Outputs<System>, Real>{y, y_bar, bar});
+            for_each_term<Sums<System>>(Sensitivity<Sums<System>, Real>{y, y_bar, bar});
+        }
+        if (NODE == rodas5p::NNODES - 1) return;
+        ELEMENTWISE
+        for (int i = 0; i < System::SIZE; i++) start_bar[i] += y_bar[i];
+    }
+};
+
+// Transpose of take_step and of the outputs: y_bar, for the state at the end of the step, becomes that at its start. WITH_TABLE adds the derivatives with respect
 // to the table; this needs a call of take_step before.
 template <bool WITH_TABLE, class System, class Table, typename Real, typename Stored>
 HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wavenumber, double x, double step, const Workspace<System, WITH_TABLE> &work,
@@ -34,17 +50,18 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
     constexpr int SIZE = System::SIZE, NEXTENDED = System::NEXTENDED, NRATES = System::Content::NRATES;
     const Real real_step = (Real) step, inverse_step = Real(1) / real_step;
     Real rhs_bar[NSTAGES][NEXTENDED], states_bar[NSTAGES + 1][NEXTENDED], stage_bar[SIZE], from_rhs[SIZE], drift_bar[SIZE], start_bar[NEXTENDED];
-    Real from_drift[NEXTENDED], slope_from_drift[NEXTENDED], rate_bar[NRATES], first_rate_bar[NRATES], slope_bar[NRATES];
+    Real from_drift[NEXTENDED], slope_from_drift[NEXTENDED], rate_bar[NRATES], slope_bar[NRATES];
+    Real node_bar[NNODES][System::NOBSERVED], node_rate_bar[WITH_TABLE ? NNODES : 1][NRATES], *first_rate_bar = node_rate_bar[0];
     if constexpr (WITH_TABLE) {
         set_zero<NRATES>(rate_bar);
-        set_zero<NRATES>(first_rate_bar);
         set_zero<NRATES>(slope_bar);
     }
-    observe_adjoint<WITH_TABLE, System>(work.rates[0], work.start, output_bar, start_bar, first_rate_bar);
+    set_zero<SIZE>(start_bar);
+    repeat<0, NNODES>(ObserveAdjoint<System, WITH_TABLE, Stored>{work, output_bar, node_bar, start_bar, node_rate_bar});
     ELEMENTWISE
     for (int i = 0; i < SIZE; i++) {
         drift_bar[i] = Real(0);
-        states_bar[END][i] = y_bar[i];
+        states_bar[END][i] = y_bar[i] + node_bar[NNODES - 1][i];
     }
     UNROLL_STAGES
     for (int stage = NSTAGES - 1; stage >= 0; stage--) {
@@ -67,6 +84,12 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
         }
         ELEMENTWISE
         for (int i = 0; i < SIZE; i++) stage_bar[i] += inverse_step * from_rhs[i];
+        UNROLL_STAGES
+        for (int node = 1; node < NNODES - 1; node++) {
+            const Real in_node = Real(node_weight(node, stage));
+            ELEMENTWISE
+            for (int i = 0; i < SIZE; i++) stage_bar[i] += in_node * node_bar[node][i];
+        }
         const Real *rate = work.rates[time_index(stage)];
         Real *z = rhs_bar[stage], *product = states_bar[stage];
         solve_transposed<System>(work.factor, stage_bar, z);
@@ -76,6 +99,12 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
             ELEMENTWISE
             for (int i = SIZE; i < NEXTENDED; i++) z[i] = product[i];
             add_sensitivity<System>(work.states[stage], z, rate_bar);
+            UNROLL_STAGES
+            for (int node = 1; node < NNODES; node++) {
+                if (stage != node_stage(node)) continue;
+                UNROLL
+                for (int i = 0; i < NRATES; i++) rate_bar[i] += node_rate_bar[node][i];
+            }
             if (stage < NTIMES) {
                 table.rates_adjoint(values_bar, wavenumber, x + stage_time(stage) * step, rate, rate_bar);
                 set_zero<NRATES>(rate_bar);
@@ -107,7 +136,7 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
 template <typename Stored, class Content, int DOUBLE_PHASES>
 struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
     using Base = Mode<Stored, Content, DOUBLE_PHASES>;
-    using Base::STATE_SIZE, Base::NOUTPUTS, Base::k, Base::table, Base::step_ends, Base::phase_ends, Base::nsteps, Base::step_start, Base::phase_start;
+    using Base::STATE_SIZE, Base::STEP_NOUTPUTS, Base::k, Base::table, Base::step_ends, Base::phase_ends, Base::step_start, Base::phase_start;
     template <int PHASE> using SystemOf = typename Base::template SystemOf<PHASE>;
 
     const double *trajectory;  // states recorded by the integration
@@ -126,25 +155,7 @@ struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
         load_state<System>(trajectory + istep * STATE_SIZE, y);
         prepare_step(table, wavenumber, x, step, work);
         take_step(Real(step), y, work);
-        take_step_adjoint<true>(table, wavenumber, x, step, work, output_bar + istep * NOUTPUTS, y_bar, values_bar, slopes_bar);
-    }
-
-    // Transpose of what integrate_phase does after the last step: y_bar, from full_bar and the last row of output_bar
-    template <class System, typename Real>
-    HOSTDEVICE void finish_phase_adjoint(const Wavenumber<Real> &wavenumber, int last, double *full_bar, Real *y_bar) const {
-        load_state<System>(full_bar, y_bar);
-        set_other_multipoles_adjoint<System>(full_bar, y_bar);
-        if (last != nsteps()) return;
-        Real y[System::NEXTENDED], rate[Content::NRATES], rate_bar[Content::NRATES], from_output[System::NEXTENDED];
-        const double x = step_start(last);
-        table.rates(wavenumber, x, rate);
-        set_zero<Content::NRATES>(rate_bar);
-        load_state<System>(trajectory + last * STATE_SIZE, y);
-        complete<System>(rate, y);
-        observe_adjoint<true, System>(rate, y, output_bar + last * NOUTPUTS, from_output, rate_bar);
-        UNROLL
-        for (int i = 0; i < System::SIZE; i++) y_bar[i] += from_output[i];
-        table.rates_adjoint(values_bar, wavenumber, x, rate, rate_bar);
+        take_step_adjoint<true>(table, wavenumber, x, step, work, output_bar + istep * STEP_NOUTPUTS, y_bar, values_bar, slopes_bar);
     }
 
     // Transpose of integrate_phase, with full_bar in place of full. WITH_TABLE includes the derivatives with respect to the table; otherwise,
@@ -156,14 +167,15 @@ struct AdjointMode : Mode<Stored, Content, DOUBLE_PHASES> {
         const Wavenumber<Real> wavenumber(k);
         Real y_bar[System::SIZE];
         Workspace<System, WITH_TABLE> work;
-        finish_phase_adjoint<System>(wavenumber, last, full_bar, y_bar);
+        load_state<System>(full_bar, y_bar);
+        set_other_multipoles_adjoint<System>(full_bar, y_bar);
         for (int istep = last - 1; istep >= first; istep--) {
             if constexpr (WITH_TABLE) differentiate_step(wavenumber, istep, work, y_bar);
             else {
                 const double x = step_start(istep), step = step_ends[istep] - x;
                 store_state<System>(y_bar, trajectory_bar + istep * STATE_SIZE);
                 prepare_step(table, wavenumber, x, step, work);
-                take_step_adjoint<false>(table, wavenumber, x, step, work, output_bar + istep * NOUTPUTS, y_bar, values_bar, slopes_bar);
+                take_step_adjoint<false>(table, wavenumber, x, step, work, output_bar + istep * STEP_NOUTPUTS, y_bar, values_bar, slopes_bar);
             }
         }
         store_state<System>(y_bar, full_bar);

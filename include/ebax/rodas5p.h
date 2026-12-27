@@ -76,5 +76,18 @@ HOSTDEVICE constexpr double dense_weight(int row, int s) {
     return weights[row][s];
 }
 
+// Nodes of a step where its outputs are computed: its start, three of the stages, for which the rates are known, and its end. The continuous extension is a
+// polynomial of degree 4, which these 5 points define.
+constexpr int NNODES = 5;
+HOSTDEVICE constexpr int node_stage(int node) {
+    constexpr int stages[NNODES] = {0, 2, 1, 3, 5};
+    return stages[node];
+}
+// Weight of stage s in the difference between the state at a node and that at the start
+HOSTDEVICE constexpr double node_weight(int node, int s) {
+    const double t = stage_time(node_stage(node));
+    return t * (state_weight(END, s) + (1. - t) * (dense_weight(0, s) + t * (dense_weight(1, s) + t * dense_weight(2, s))));
+}
+
 }  // namespace rodas5p
 }  // namespace ebax

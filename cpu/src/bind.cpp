@@ -8,6 +8,7 @@
 #include "ebax/handlers.h"
 #include "ebax/integrate.h"
 #include "ebax/recombination.h"
+#include "bessel.h"
 
 namespace py = pybind11;
 using namespace ebax;
@@ -30,17 +31,42 @@ struct Controller {
     }
 };
 
-// How much smaller errors have to be at a given k tau. Those made when the wavenumber enters the horizon, k tau = 1 to 16, make almost all the error on the
-// matter power spectrum.
-static double error_weight(double ktau) {
-    const double ratio = ktau / 4.;
-    return 1. + 300. / (ratio * ratio + 1. / (ratio * ratio));
-}
+// Scale of the error on each variable, for one step of one wavenumber: the error is in units of the tolerance times this scale.
+//
+// All variables count equally. Their scale is their size plus 1, or plus the largest perturbation when they are all smaller, before the wavenumber enters the
+// horizon: errors made at that time grow like the perturbations. There are two exceptions.
+// - Neutrinos only matter through gravity: what counts is the density contrast of cdm, if it is larger. For massive ones, this is only valid deep inside the
+//   horizon. Otherwise, most steps would follow their oscillations.
+// - Photons also matter through gravity, and for the anisotropies of the CMB, which need a constant precision on their oscillations, that are damped, as long as
+//   they scatter. This does not count for wavenumbers that only contribute to multipoles larger than 5000, where lensing dominates.
+template <class System>
+struct ErrorScale {
+    double least, least_photon, weight, weight_photon, scattering, contrast;
 
-// Steps of one phase. All variables count equally. Their error is relative to their size plus 1, or plus the largest perturbation when they are all smaller,
-// before the wavenumber enters the horizon: errors made at that time grow like the perturbations. The exception is massive neutrinos deep inside the horizon:
-// their error is relative to the density contrast of cdm if this is larger, since they only matter through gravity. Otherwise, most steps would follow their
-// oscillations. They do not count in the number of variables, to not hide the errors of the others.
+    ErrorScale(double k, const double *y, const Workspace<System> &work) {
+        double largest = 0., largest_photon = 0.;
+        for (int i = CDM; i < System::SIZE; i++) largest = std::max(largest, std::abs(work.end[i]));
+        for (int i = System::PHOTON; i < System::NEUTRINO; i++) largest_photon = std::max(largest_photon, std::abs(work.end[i]));
+        // errors made when the wavenumber enters the horizon, k tau = 1 to 16, make almost all the error on the matter power spectrum
+        const double ktau = work.rates[0][INVERSE_RATE] / work.rates[0][INVERSE_TAU], ratio = ktau / 4.;
+        const double anisotropies = 1. / (1. + std::pow(k / 0.35, 4));
+        scattering = std::min(1., std::max(0.02, (double) work.rates[0][SCATTERING]));
+        weight = 1. + 300. / (ratio * ratio + 1. / (ratio * ratio));
+        weight_photon = ktau > 4. ? std::max(weight, 60. * anisotropies * scattering) : weight;
+        least = std::min(largest, 1.);
+        least_photon = least + anisotropies * (std::min(0.3 * largest_photon, least) - least);
+        contrast = std::abs(y[CDM]);
+    }
+
+    double operator()(int i, double size) const {
+        const double gravity = least + std::max(size, contrast);
+        if (i >= System::PHOTON && i < System::NEUTRINO) return std::min((least_photon + size) / scattering, gravity) / weight_photon;
+        const bool neutrino = i >= System::NEUTRINO && (i < System::MASSIVE || System::INSIDE_HORIZON);
+        return (neutrino ? gravity : least + size) / weight;
+    }
+};
+
+// Steps of one phase. Massive neutrinos do not count in the number of variables, to not hide the errors of the others.
 template <class Content, int PHASE>
 static void adapt_phase(double k, const Table<double, Content> &table, double end, double tolerance, double max_step, double &x, double &step, double *full, std::vector<double> &step_ends) {
     using System = typename Phase<double, Content, PHASE>::System;
@@ -54,15 +80,9 @@ static void adapt_phase(double k, const Table<double, Content> &table, double en
         const double used = std::min({controller.step, max_step, end - x});
         prepare_step(table, wavenumber, x, used, work);
         take_step(used, y, work);
-        double error = 0., largest = 0.;
-        for (int i = CDM; i < System::SIZE; i++) largest = std::max(largest, std::abs(work.end[i]));
-        const double weight = error_weight(work.rates[0][INVERSE_RATE] / work.rates[0][INVERSE_TAU]);
-        const double least = std::min(largest, 1.);
-        for (int i = 0; i < System::SIZE; i++) {
-            double size = std::max(std::abs(y[i]), std::abs(work.end[i]));
-            if (System::INSIDE_HORIZON && i >= System::MASSIVE) size = std::max(size, std::abs(y[CDM]));
-            error += std::pow(work.stages[7][i] / (tolerance * (least + size)) * weight, 2);
-        }
+        const ErrorScale<System> scale(k, y, work);
+        double error = 0.;
+        for (int i = 0; i < System::SIZE; i++) error += std::pow(work.stages[7][i] / (tolerance * scale(i, std::max(std::abs(y[i]), std::abs(work.end[i])))), 2);
         if (controller.accept(std::sqrt(error / System::MASSIVE), used)) {
             for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
             x += used;
@@ -97,7 +117,7 @@ struct AdaptPhases {
 
 template <class Content>
 static py::tuple adapt_perturbations(const Array<double> &k, const Array<double> &values, const Array<double> &slopes, double start, double spacing,
-                       const Array<double> &x_start, const Array<double> &initial, const Array<double> &phase_bounds, double tolerance,
+                       const Array<double> &x_start, const Array<double> &initial, const Array<double> &phase_bounds, const Array<double> &tolerance,
                        double max_step) {
     if (values.ndim() != 2 || values.shape(1) != Content::NCOLUMNS || slopes.ndim() != 2 || slopes.shape(0) != values.shape(0) || slopes.shape(1) != Content::NCOLUMNS)
         throw std::invalid_argument("values and slopes must have shape (number of points, number of columns)");
@@ -106,7 +126,7 @@ static py::tuple adapt_perturbations(const Array<double> &k, const Array<double>
     const int nmodes = k.shape(0);
     std::vector<std::vector<double>> all_ends(nmodes);
     Array<int> phase_ends({nmodes, NPHASES});
-    const double *k_data = k.data(), *x_data = x_start.data(), *initial_data = initial.data(), *bounds_data = phase_bounds.data();
+    const double *k_data = k.data(), *x_data = x_start.data(), *initial_data = initial.data(), *bounds_data = phase_bounds.data(), *tolerance_data = tolerance.data();
     int *phase_data = phase_ends.mutable_data();
     bool failed = false;
     {
@@ -116,7 +136,7 @@ static py::tuple adapt_perturbations(const Array<double> &k, const Array<double>
             double full[STATE_SIZE], x = x_data[imode], step = 1e-3;
             std::copy_n(initial_data + imode * STATE_SIZE, STATE_SIZE, full);
             try {
-                repeat<0, NPHASES>(AdaptPhases<Content>{k_data[imode], table, bounds_data + imode * NPHASES, tolerance, max_step, full, all_ends[imode],
+                repeat<0, NPHASES>(AdaptPhases<Content>{k_data[imode], table, bounds_data + imode * NPHASES, tolerance_data[imode], max_step, full, all_ends[imode],
                                                         phase_data + imode * NPHASES, x, step});
             }
             catch (const std::exception &) {
@@ -162,6 +182,35 @@ static Array<double> adapt_recombination(const Array<double> &parameters, const 
     return Array<double>(steps.size(), steps.data());
 }
 
+// j_l(x), of shape (number of orders, *shape of x), for increasing orders
+static py::array_t<float> spherical_bessel(const Array<int> &orders, const Array<double> &x) {
+    if (orders.ndim() != 1 || orders.size() == 0 || !std::is_sorted(orders.data(), orders.data() + orders.size()) || orders.data()[0] < 0)
+        throw std::invalid_argument("orders must be a 1D array of increasing integers");
+    std::vector<py::ssize_t> shape = {orders.size()};
+    shape.insert(shape.end(), x.shape(), x.shape() + x.ndim());
+    py::array_t<float> values(shape);
+    constexpr int NLANES = 16;
+    const py::ssize_t size = x.size();
+    const int norders = orders.size(), *orders_data = orders.data();
+    const double *x_data = x.data();
+    float *values_data = values.mutable_data();
+    py::gil_scoped_release release;
+    #pragma omp parallel
+    {
+        SphericalBessel<NLANES> bessel;
+        std::vector<float> chunk(norders * NLANES);
+        double arguments[NLANES];
+        #pragma omp for schedule(dynamic, 64)
+        for (py::ssize_t begin = 0; begin < size; begin += NLANES) {
+            const int count = std::min((py::ssize_t) NLANES, size - begin);
+            for (int lane = 0; lane < NLANES; lane++) arguments[lane] = x_data[begin + std::min(lane, count - 1)];
+            bessel(orders_data, norders, arguments, chunk.data(), NLANES);
+            for (int order = 0; order < norders; order++) std::copy_n(&chunk[order * NLANES], count, values_data + order * size + begin);
+        }
+    }
+    return values;
+}
+
 // What Python needs to know about a content of the universe, as attributes of a submodule
 template <class Content>
 static void add_content(py::module_ &module, const char *name) {
@@ -169,7 +218,7 @@ static void add_content(py::module_ &module, const char *name) {
     py::module_ content = module.def_submodule(name);
     content.attr("NCOLUMNS") = (int) Content::NCOLUMNS;
     content.attr("STATE_SIZE") = Layout<Content>::SIZE;
-    content.attr("NOUTPUTS") = Full::NOUTPUTS;
+    content.attr("NOUTPUTS") = (int) Content::NOUTPUTS;
     // position of the first multipole of each hierarchy in the state
     content.attr("PHOTON") = Full::PHOTON;
     py::list neutrinos, nodes, weights;
@@ -191,8 +240,12 @@ static void add_content(py::module_ &module, const char *name) {
 
 PYBIND11_MODULE(cpu, module) {
     module.attr("NPHASES") = NPHASES;
+    py::list nodes;
+    for (int node = 0; node < rodas5p::NNODES; node++) nodes.append(rodas5p::stage_time(rodas5p::node_stage(node)));
+    module.attr("STEP_NODES") = nodes;
     add_content<Minimal>(module, "minimal");
     add_content<Extended>(module, "extended");
     module.def("adapt_recombination", &adapt_recombination, "Choose the steps of the recombination history with error control.");
+    module.def("spherical_bessel", &spherical_bessel, "Spherical Bessel functions of increasing orders, of shape (number of orders, *shape of the argument).");
     module.def("handlers", &handlers, "Solvers to register with jax.ffi.register_ffi_target.");
 }

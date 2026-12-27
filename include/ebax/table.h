@@ -60,7 +60,7 @@ struct Table {
         UNROLL
         for (int index = 0; index < Content::NRATIOS; index++) {
             const Ratio ratio = Content::ratio(index);
-            rate[Content::NCOLUMNS + index] = (ratio.numerator == UNIT ? Real(1) : rate[ratio.numerator]) / (Real(1) + Real(ratio.factor) * rate[ratio.denominator]);
+            rate[Content::NCOLUMNS + index] = (ratio.numerator == UNIT ? Real(1) : rate[ratio.numerator]) / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
         }
     }
 
@@ -73,7 +73,7 @@ struct Table {
             const Ratio ratio = Content::ratio(index);
             const Real numerator = ratio.numerator == UNIT ? Real(0) : slope[ratio.numerator];
             slope[Content::NCOLUMNS + index] = (numerator - Real(ratio.factor) * rate[Content::NCOLUMNS + index] * slope[ratio.denominator])
-                                               / (Real(1) + Real(ratio.factor) * rate[ratio.denominator]);
+                                               / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
         }
     }
 
@@ -83,7 +83,7 @@ struct Table {
         UNROLL
         for (int index = 0; index < Content::NRATIOS; index++) {
             const Ratio ratio = Content::ratio(index);
-            const Real bar = rate_bar[Content::NCOLUMNS + index] / (Real(1) + Real(ratio.factor) * rate[ratio.denominator]);
+            const Real bar = rate_bar[Content::NCOLUMNS + index] / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
             if (ratio.numerator != UNIT) rate_bar[ratio.numerator] += bar;
             rate_bar[ratio.denominator] -= Real(ratio.factor) * rate[Content::NCOLUMNS + index] * bar;
         }
@@ -97,7 +97,7 @@ struct Table {
         UNROLL
         for (int index = 0; index < Content::NRATIOS; index++) {
             const Ratio ratio = Content::ratio(index);
-            const Real bar = slope_bar[Content::NCOLUMNS + index] / (Real(1) + Real(ratio.factor) * rate[ratio.denominator]);
+            const Real bar = slope_bar[Content::NCOLUMNS + index] / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
             if (ratio.numerator != UNIT) slope_bar[ratio.numerator] += bar;
             slope_bar[ratio.denominator] -= Real(ratio.factor) * rate[Content::NCOLUMNS + index] * bar;
             rate_bar[Content::NCOLUMNS + index] -= Real(ratio.factor) * slope[ratio.denominator] * bar;

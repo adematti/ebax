@@ -17,8 +17,14 @@ SPACING = float(LNA[-1] - LNA[0]) / (len(LNA) - 1)
 
 #: Parameters of each content. N_eff includes massive neutrinos: N_ncdm species of mass m_ncdm (eV), and temperature T_ncdm_over_cmb relative to photons.
 DEFAULT_PARAMETERS = {'minimal': {'h': 0.6736, 'omega_b': 0.02237, 'omega_cdm': 0.12, 'N_eff': 3.044, 'T_cmb': 2.7255, 'YHe': 0.2454, 'tau_reio': 0.0544,
-                                  'A_s': 2.1e-9, 'n_s': 0.9649, 'k_pivot': 0.05}}
+                                  'A_s': 2.1e-9, 'n_s': 0.9649, 'alpha_s': 0., 'beta_s': 0., 'k_pivot': 0.05}}
 DEFAULT_PARAMETERS['extended'] = DEFAULT_PARAMETERS['minimal'] | {'m_ncdm': 0.06, 'N_ncdm': 1., 'T_ncdm_over_cmb': 0.71611, 'w0_fld': -1., 'wa_fld': 0.}
+
+
+def primordial_spectrum(params, k):
+    """Power spectrum of the curvature perturbations at wavenumbers k (1/Mpc), without units. The spectral index n_s has a running alpha_s, that has a running beta_s."""
+    lnk = jnp.log(k / params['k_pivot'])
+    return params['A_s'] * jnp.exp((params['n_s'] - 1. + params['alpha_s'] / 2. * lnk + params['beta_s'] / 6. * lnk**2) * lnk)
 
 
 def cumulative_integral(values):

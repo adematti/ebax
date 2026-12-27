@@ -17,7 +17,8 @@ namespace ebax {
 
 enum State {ETA, CDM, BARYON, VELOCITY, DARK};
 
-// Hierarchies are cut at the given multipoles: as in Ma & Bertschinger, eq. 51, for photons, and with neutrino_damping for neutrinos, for LONG or SHORT.
+// Hierarchies are cut at the given multipoles, with neutrino_damping for neutrinos, for LONG or SHORT, and with photon_damping and photon_coupling for photons. When photons
+// are tightly coupled, they are cut as in Ma & Bertschinger, eq. 51.
 // LPHOTON = LMASSLESS = -1 stands for radiation streaming: photons and massless neutrinos oscillate too fast to matter, and only their mean velocity, -h' / 2, is kept.
 // LMASSIVE = -1 stands for massive neutrinos that are still relativistic, which follow massless ones.
 template <typename RealType, class ContentType, int LPHOTON, int LPOLARIZATION, int LMASSLESS, int LMASSIVE>
@@ -41,10 +42,28 @@ struct Synchronous {
     static constexpr int H = CONTRAST + (DARK_ENERGY ? 6 : 0), E = H + 1, P = H + 2, SLIP = H + 3;
     static constexpr int NEXTENDED = STREAMING ? P : SLIP + 1, NSUMS = NEXTENDED - SIZE;
 
-    static constexpr int NOBSERVED = Content::NOBSERVED, NOUTPUTS = 2 * NOBSERVED;
+    // What is kept, then what it is computed from: the stress of massive neutrinos and k^2 / aH^2 times the Weyl potential
+    static constexpr int OUTPUT = NEXTENDED, NOUTPUTS = Content::NOUTPUTS, STRESS = OUTPUT + NOUTPUTS, SCALED_WEYL = STRESS + 1, NOBSERVED = SCALED_WEYL + 1;
 
     // First multipole of a momentum of massive neutrinos
     HOSTDEVICE static constexpr int momentum(int bin) {return RELATIVISTIC ? NEUTRINO : MASSIVE + bin * BIN_SIZE;}
+
+    // Density and flux of all species but dark energy, times the given factors
+    static constexpr void gravity(TermList &term, int contrast, double contrast_factor, int flux, double flux_factor) {
+        term(contrast, DENSITY_CDM, contrast_factor, CDM);
+        term(contrast, DENSITY_BARYON, contrast_factor, BARYON);
+        term(flux, FLUX_BARYON, flux_factor, VELOCITY);
+        if (!STREAMING) {
+            term(contrast, DENSITY_PHOTON, contrast_factor, PHOTON);
+            term(contrast, DENSITY_NEUTRINO, contrast_factor, NEUTRINO);
+            term(flux, FLUX_PHOTON, flux_factor, PHOTON + 1);
+            term(flux, FLUX_NEUTRINO, flux_factor, NEUTRINO + 1);
+        }
+        if (MASSIVE_NEUTRINOS) {
+            term(contrast, DENSITY_MASSIVE, contrast_factor, X0);
+            term(flux, FLUX_MASSIVE, flux_factor, X1);
+        }
+    }
 
     static constexpr void sums(TermList &term) {
         if constexpr (MASSIVE_NEUTRINOS) {
@@ -53,21 +72,8 @@ struct Synchronous {
                 term(X1, UNIT, Content::weight(bin), momentum(bin) + 1);
             }
         }
-        const int contrast = DARK_ENERGY ? CONTRAST : H, flux = DARK_ENERGY ? FLUX : E;
-        const double factor = DARK_ENERGY ? 1. : 2.;
-        term(contrast, DENSITY_CDM, factor, CDM);
-        term(contrast, DENSITY_BARYON, factor, BARYON);
-        term(flux, FLUX_BARYON, 1., VELOCITY);
-        if (!STREAMING) {
-            term(contrast, DENSITY_PHOTON, factor, PHOTON);
-            term(contrast, DENSITY_NEUTRINO, factor, NEUTRINO);
-            term(flux, FLUX_PHOTON, 1., PHOTON + 1);
-            term(flux, FLUX_NEUTRINO, 1., NEUTRINO + 1);
-        }
-        if (MASSIVE_NEUTRINOS) {
-            term(contrast, DENSITY_MASSIVE, factor, X0);
-            term(flux, FLUX_MASSIVE, 1., X1);
-        }
+        if (DARK_ENERGY) gravity(term, CONTRAST, 1., FLUX, 1.);
+        else gravity(term, H, 2., E, 1.);
         if constexpr (DARK_ENERGY) {
             term(COMOVING, INVERSE_RATE2, 1., ETA);
             term(COMOVING, INVERSE_RATE2, -1., DARK);
@@ -104,11 +110,19 @@ struct Synchronous {
         }
     }
 
-    // The same for photons or their polarization, cut as in Ma & Bertschinger
+    // The same for photons or their polarization, with the cut
     static constexpr void photon_hierarchy(TermList &term, int first, int lmax) {
         hierarchy(term, first, lmax, INVERSE_RATE);
-        term(first + lmax, INVERSE_RATE, (lmax + 1.) / (2. * lmax + 1.), first + lmax - 1);
-        term(first + lmax, INVERSE_TAU, -(lmax + 1.), first + lmax);
+        if (PHOTONS_TIGHTLY_COUPLED) {
+            term(first + lmax, INVERSE_RATE, (lmax + 1.) / (2. * lmax + 1.), first + lmax - 1);
+            term(first + lmax, INVERSE_TAU, -(lmax + 1.), first + lmax);
+        }
+        else {
+            term(first + lmax, INVERSE_RATE, photon_coupling(lmax) - lmax / (2. * lmax + 1.), first + lmax - 1);
+            for (int l = 3; l <= lmax; l++) {
+                if (photon_damping(lmax, l) > 0.) term(first + l, INVERSE_RATE, -photon_damping(lmax, l), first + l);
+            }
+        }
     }
 
     // Effect of the metric on the multipoles that start at the variable first
@@ -160,23 +174,35 @@ struct Synchronous {
         }
     }
 
-    // What is kept of the state: density contrasts of cdm and baryons, eta, X_0, then their derivatives with respect to ln(a)
     static constexpr void outputs(TermList &term) {
-        term(0, UNIT, 1., CDM);
-        term(1, UNIT, 1., BARYON);
-        term(2, UNIT, 1., ETA);
-        term(NOBSERVED, UNIT, -0.5, H);
-        term(NOBSERVED + 1, UNIT, -0.5, H);
-        term(NOBSERVED + 1, INVERSE_RATE, -1., VELOCITY);
-        term(NOBSERVED + 2, UNIT, 1., E);
+        term(OUTPUT + CDM_CONTRAST, UNIT, 1., CDM);
+        term(OUTPUT + BARYON_CONTRAST, UNIT, 1., BARYON);
+        term(OUTPUT + CDM_VELOCITY, UNIT, 0.5, H);
+        term(OUTPUT + CDM_VELOCITY, UNIT, 3., E);
+        term(OUTPUT + BARYON_VELOCITY, UNIT, 1., VELOCITY);
+        term(OUTPUT + BARYON_VELOCITY, Content::RATE, 1., OUTPUT + CDM_VELOCITY);
+        // Weyl potential: minus the comoving density contrast and the stress of all species
+        if constexpr (DARK_ENERGY) {
+            term(SCALED_WEYL, UNIT, -1., CONTRAST);
+            term(SCALED_WEYL, UNIT, -3., FLUX);
+            term(SCALED_WEYL, INVERSE_RATE2, 1., DARK);
+        }
+        else gravity(term, SCALED_WEYL, -1., SCALED_WEYL, -3.);
         if constexpr (MASSIVE_NEUTRINOS) {
-            term(3, UNIT, 1., X0);
-            // conservation of energy
-            const int target = NOBSERVED + 3;
-            term(target, UNIT, 1., X0);
-            for (int bin = 0; bin < Content::NBINS; bin++) term(target, Content::SPEED + bin, -Content::weight(bin), momentum(bin));
-            term(target, INVERSE_RATE, -1., X1);
-            term(target, ENTHALPY, -1., H);
+            for (int bin = 0; bin < Content::NBINS; bin++) term(STRESS, Content::SPEED + bin, Content::weight(bin), momentum(bin) + 2);
+            term(SCALED_WEYL, DENSITY_MASSIVE, -1., STRESS);
+            term(OUTPUT + MASSIVE_CONTRAST, UNIT, 1., X0);
+        }
+        if (!STREAMING) {
+            term(SCALED_WEYL, DENSITY_PHOTON, -1., PHOTON + 2);
+            term(SCALED_WEYL, DENSITY_NEUTRINO, -1., NEUTRINO + 2);
+        }
+        term(OUTPUT + WEYL, Content::RATE2, 1., SCALED_WEYL);
+        if (!STREAMING) {
+            term(OUTPUT + MONOPOLE, UNIT, 0.25, PHOTON);
+            term(OUTPUT + MONOPOLE, UNIT, -1., ETA);
+            term(OUTPUT + MONOPOLE, UNIT, 2., OUTPUT + WEYL);
+            term(OUTPUT + ebax::POLARIZATION, UNIT, 1., P);
         }
     }
 };

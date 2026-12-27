@@ -148,20 +148,69 @@ HOSTDEVICE void take_step(Real step, const Real *y, Workspace<System, KEEP_STATE
     for (int i = 0; i < SIZE; i++) work.end[i] = u[i];
 }
 
-// What is kept of the extended vector y, see System::outputs.
-template <class System, typename Real, typename Stored>
-HOSTDEVICE void observe(const Real *rate, const Real *y, Stored *output) {
-    Real values[System::NOUTPUTS];
-    set_zero<System::NOUTPUTS>(values);
-    for_each_term<Outputs<System>>(Product<Outputs<System>, Real>{rate, y, values});
-    UNROLL
-    for (int i = 0; i < System::NOUTPUTS; i++) output[i] = (Stored) values[i];
+// Whether the sums or the outputs depend on a variable
+template <class System>
+HOSTDEVICE constexpr bool is_observed(int variable) {
+    for (int i = 0; i < Sums<System>::LIST.size; i++) if (Sums<System>::LIST.terms[i].source == variable) return true;
+    for (int i = 0; i < Outputs<System>::LIST.size; i++) if (Outputs<System>::LIST.terms[i].source == variable) return true;
+    return false;
 }
 
-// Integration of one wavenumber. Rows of the arrays with one more row than there are steps are for the start of each step, then the end of the last one.
+// A variable at a node of a step, after take_step
+template <class System, int NODE, bool KEEP_STATES>
+struct SetNode {
+    using Real = typename System::Real;
+    const Workspace<System, KEEP_STATES> &work;
+    Real *y;
+    template <int INDEX>
+    HOSTDEVICE void run() const {
+        using namespace rodas5p;
+        if constexpr (is_observed<System>(INDEX)) {
+            if (NODE == NNODES - 1) y[INDEX] = work.end[INDEX];
+            else {
+                y[INDEX] = work.start[INDEX];
+                UNROLL_STAGES
+                for (int stage = 0; stage < NSTAGES; stage++) y[INDEX] += Real(node_weight(NODE, stage)) * work.stages[stage][INDEX];
+            }
+        }
+    }
+};
+
+// Variables that matter, sums and outputs at a node of a step, after take_step. y has System::NOBSERVED elements.
+template <class System, int NODE, bool KEEP_STATES>
+HOSTDEVICE void observe_node(const Workspace<System, KEEP_STATES> &work, typename System::Real *y) {
+    using Real = typename System::Real;
+    const Real *rate = work.rates[rodas5p::node_stage(NODE)];
+    if constexpr (NODE == 0) {
+        UNROLL
+        for (int i = 0; i < System::NEXTENDED; i++) y[i] = work.start[i];
+    }
+    else {
+        repeat<0, System::SIZE>(SetNode<System, NODE, KEEP_STATES>{work, y});
+        complete<System>(rate, y);
+    }
+    set_zero<System::NOBSERVED - System::OUTPUT>(y + System::OUTPUT);
+    for_each_term<Outputs<System>>(Product<Outputs<System>, Real>{rate, y, y});
+}
+
+// Outputs at all nodes of a step, after take_step
+template <class System, typename Stored>
+struct Observe {
+    const Workspace<System> &work;
+    Stored *output;
+    template <int NODE>
+    HOSTDEVICE void run() const {
+        typename System::Real y[System::NOBSERVED];
+        observe_node<System, NODE>(work, y);
+        UNROLL
+        for (int i = 0; i < System::NOUTPUTS; i++) output[NODE * System::NOUTPUTS + i] = (Stored) y[System::OUTPUT + i];
+    }
+};
+
+// Integration of one wavenumber. The output has NNODES rows for each step.
 template <typename Stored, class Content, int DOUBLE_PHASES>
 struct Mode {
-    static constexpr int STATE_SIZE = Layout<Content>::SIZE, NOUTPUTS = 2 * Content::NOBSERVED;
+    static constexpr int STATE_SIZE = Layout<Content>::SIZE, STEP_NOUTPUTS = rodas5p::NNODES * Content::NOUTPUTS;
     // Bit p of DOUBLE_PHASES selects double precision in phase p.
     template <int PHASE>
     using SystemOf = typename Phase<typename std::conditional<((DOUBLE_PHASES >> PHASE) & 1) != 0, double, Stored>::type, Content, PHASE>::System;
@@ -172,10 +221,9 @@ struct Mode {
     const double *step_ends;
     const int *phase_ends;  // index of the first step after each phase
 
-    HOSTDEVICE int nsteps() const {return phase_ends[NPHASES - 1];}
     HOSTDEVICE double step_start(int istep) const {return istep > 0 ? step_ends[istep - 1] : x_start;}
 
-    // Steps first to last - 1. trajectory, if any, keeps the state itself, for the adjoint.
+    // Steps first to last - 1. trajectory, if any, keeps the state at the start of each step, for the adjoint.
     template <class System>
     HOSTDEVICE void integrate_phase(int first, int last, double *full, Stored *output, double *trajectory) const {
         using Real = typename System::Real;
@@ -189,19 +237,12 @@ struct Mode {
             if (trajectory != nullptr) store_state<System>(y, trajectory + istep * STATE_SIZE);
             prepare_step(table, wavenumber, x, step, work);
             take_step(Real(step), y, work);
-            observe<System>(work.rates[0], work.start, output + istep * NOUTPUTS);
+            repeat<0, rodas5p::NNODES>(Observe<System, Stored>{work, output + istep * STEP_NOUTPUTS});
             UNROLL
             for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
         }
         store_state<System>(y, full);
         set_other_multipoles<System>(y, full);
-        if (last == nsteps()) {
-            Real *rate = work.rates[0];
-            table.rates(wavenumber, step_start(last), rate);
-            complete<System>(rate, y);
-            observe<System>(rate, y, output + last * NOUTPUTS);
-            if (trajectory != nullptr) store_state<System>(y, trajectory + last * STATE_SIZE);
-        }
     }
 
     HOSTDEVICE int phase_start(int phase) const {return phase > 0 ? phase_ends[phase - 1] : 0;}

@@ -23,7 +23,7 @@ struct PerturbationsInputs {
     using Content = ContentType;
     using Integration = Mode<Stored, Content, DOUBLE_PHASES>;
     using Adjoint = AdjointMode<Stored, Content, DOUBLE_PHASES>;
-    static constexpr int NCOLUMNS = Content::NCOLUMNS, STATE_SIZE = Integration::STATE_SIZE, NOUTPUTS = Integration::NOUTPUTS;
+    static constexpr int NCOLUMNS = Content::NCOLUMNS, STATE_SIZE = Integration::STATE_SIZE, STEP_NOUTPUTS = Integration::STEP_NOUTPUTS;
 
     int nbatch, nmodes, max_steps, table_size;
     Times times;
@@ -70,7 +70,7 @@ struct PerturbationsInputs {
 template <class Inputs>
 struct PerturbationsCall {
     using Stored = typename Inputs::Stored;
-    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, NOUTPUTS = Inputs::NOUTPUTS;
+    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, STEP_NOUTPUTS = Inputs::STEP_NOUTPUTS;
     Inputs inputs;
     Stored *output;
     double *trajectory;  // may have no element, when the gradient is not needed
@@ -78,13 +78,13 @@ struct PerturbationsCall {
     HOSTDEVICE size_t size() const {return inputs.size();}
 
     HOSTDEVICE void run(size_t item) const {
-        const size_t row = inputs.row(item), first = row * (inputs.max_steps + 1);
-        inputs.mode(item).integrate(inputs.initial + row * STATE_SIZE, output + first * NOUTPUTS, trajectory == nullptr ? nullptr : trajectory + first * STATE_SIZE);
+        const size_t row = inputs.row(item), first = row * inputs.max_steps;
+        inputs.mode(item).integrate(inputs.initial + row * STATE_SIZE, output + first * STEP_NOUTPUTS, trajectory == nullptr ? nullptr : trajectory + first * STATE_SIZE);
     }
 
     ffi::Error set(Output<Stored> output_, Output<double> trajectory_) {
-        const size_t nrows = size() * (inputs.max_steps + 1);
-        if (output_->element_count() != nrows * NOUTPUTS || (trajectory_->element_count() != 0 && trajectory_->element_count() != nrows * STATE_SIZE))
+        const size_t nrows = size() * inputs.max_steps;
+        if (output_->element_count() != nrows * STEP_NOUTPUTS || (trajectory_->element_count() != 0 && trajectory_->element_count() != nrows * STATE_SIZE))
             return ffi::Error::InvalidArgument("unexpected size of the output");
         output = output_->typed_data();
         trajectory = trajectory_->element_count() == 0 ? nullptr : trajectory_->typed_data();
@@ -95,7 +95,7 @@ struct PerturbationsCall {
 template <class Inputs>
 struct PerturbationsAdjointCall {
     using Stored = typename Inputs::Stored;
-    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, NOUTPUTS = Inputs::NOUTPUTS;
+    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, STEP_NOUTPUTS = Inputs::STEP_NOUTPUTS;
     Inputs inputs;
     const double *trajectory;
     const Stored *output_bar;
@@ -105,8 +105,8 @@ struct PerturbationsAdjointCall {
     HOSTDEVICE size_t size() const {return inputs.size();}
 
     HOSTDEVICE typename Inputs::Adjoint mode(size_t item) const {
-        const size_t offset = inputs.table_offset(item), first = inputs.row(item) * (inputs.max_steps + 1);
-        return {inputs.mode(item), trajectory + first * STATE_SIZE, output_bar + first * NOUTPUTS, values_bar + offset, slopes_bar + offset, trajectory_bar + first * STATE_SIZE};
+        const size_t offset = inputs.table_offset(item), first = inputs.row(item) * inputs.max_steps;
+        return {inputs.mode(item), trajectory + first * STATE_SIZE, output_bar + first * STEP_NOUTPUTS, values_bar + offset, slopes_bar + offset, trajectory_bar + first * STATE_SIZE};
     }
 
     template <bool WITH_TABLE>
@@ -119,8 +119,8 @@ struct PerturbationsAdjointCall {
 
     ffi::Error set(Input<double> trajectory_, Input<Stored> output_bar_, Output<Stored> values_bar_, Output<Stored> slopes_bar_, Output<double> initial_bar_,
                    Output<double> trajectory_bar_) {
-        const size_t nrows = size() * (inputs.max_steps + 1), table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOLUMNS;
-        if (trajectory_.element_count() != nrows * STATE_SIZE || output_bar_.element_count() != nrows * NOUTPUTS || values_bar_->element_count() != table_size
+        const size_t nrows = size() * inputs.max_steps, table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOLUMNS;
+        if (trajectory_.element_count() != nrows * STATE_SIZE || output_bar_.element_count() != nrows * STEP_NOUTPUTS || values_bar_->element_count() != table_size
             || slopes_bar_->element_count() != table_size || initial_bar_->element_count() != size() * STATE_SIZE || trajectory_bar_->element_count() != nrows * STATE_SIZE)
             return ffi::Error::InvalidArgument("unexpected size of the output");
         trajectory = trajectory_.typed_data();

@@ -48,14 +48,14 @@ class PhaseSwitches:
     damping : ... or when k tau exceeds ``streaming`` and k / k_D exceeds this value, k_D being the damping wavenumber of the photons.
     """
     relativistic: float = 5e4
-    tight_k: float = 0.05
-    tight_h: float = 0.02
+    tight_k: float = 0.02
+    tight_h: float = 0.01
     short: float = 30.
     short_redshift: float = 2000.
     small_scale: float = 3.
     streaming: float = 120.
     decoupling: float = 0.2
-    damping: float = 4.
+    damping: float = 16.
 
     def times(self, k, background, thermodynamics):
         """ln(a) at which tight coupling ends, fewer multipoles of neutrinos are needed and radiation is dropped, for each wavenumber. 0 if never."""
@@ -98,7 +98,7 @@ class StepGrid:
     """
     MIN_LENGTH = 0.02
     SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
-    MAX_STEP = 0.2  # in ln(a), after tight coupling, for the interpolation between steps
+    MAX_STEP = 0.4  # in ln(a), after tight coupling, for the interpolation between steps
 
     def __init__(self, k, background, thermodynamics, tolerance=1e-3, switches=PhaseSwitches()):
         self.k, self.switches = np.asarray(k, dtype='f8'), switches
@@ -118,7 +118,8 @@ class StepGrid:
                                 (streaming < 0.) & ~(massive & small_scale), (streaming < 0.) & massive & small_scale], axis=1)
         bounds = np.asarray(self.phase_bounds(start, background, thermodynamics))
         step_ends, self.phase_ends = library.CONTENTS[background.content].adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
-                                                                                                  LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds, tolerance,
+                                                                                                  LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds,
+                                                                                                  np.broadcast_to(np.asarray(tolerance, dtype='f8'), self.k.shape),
                                                                                                   self.MAX_STEP)
         steps = np.arange(step_ends.shape[1])
         self.phase = np.sum(steps[None, :, None] >= self.phase_ends[:, None, :], axis=-1)  # of each step, NPHASES after the last one
@@ -159,14 +160,17 @@ class StepGrid:
 @jax.tree_util.register_dataclass
 @dataclass
 class Perturbations:
-    """Perturbations, for a unit curvature perturbation, at the start of each step and after the last one.
+    """Perturbations, for a unit curvature perturbation, at a few positions in each step, ``library.STEP_NODES``.
 
-    They are the density contrasts of cdm and baryons in the synchronous gauge, the metric perturbation eta, and the density contrast of massive neutrinos,
-    if any, relative to their density without mass.
+    NAMES gives the quantity of each column, see ``Observable`` in include/ebax/columns.h: density contrasts of cdm and baryons in the synchronous gauge; theta / aH for
+    cdm and theta / k for baryons, theta being the divergence of the velocity in the Newtonian gauge; Theta_0 + psi for photons in the Newtonian gauge and the source
+    of polarization F_2 + G_0 + G_2, which are 0 once radiation is dropped; the Weyl potential (phi + psi) / 2; for massive neutrinos, if any, the density contrast
+    relative to their density without mass.
     """
-    lna: jax.Array  # of shape (number of wavenumbers, number of steps + 1)
-    values: jax.Array  # of shape (number of wavenumbers, number of steps + 1, 3 or 4)
-    slopes: jax.Array  # derivatives with respect to ln(a)
+    NAMES = ['delta_cdm', 'delta_b', 'velocity_cdm', 'velocity_b', 'monopole', 'polarization', 'weyl', 'delta_ncdm']
+
+    lna: jax.Array  # start of each step and end of the last one, of shape (number of wavenumbers, number of steps + 1)
+    values: jax.Array  # of shape (number of wavenumbers, number of steps, len(library.STEP_NODES), 7 or 8)
 
     @classmethod
     def compute(cls, background, thermodynamics, grid, precision='standard'):
@@ -175,22 +179,19 @@ class Perturbations:
         start, initial = initial_conditions(grid.k, background, thermodynamics)
         step_ends = grid.step_ends(start, background, thermodynamics)
         output = library.perturbations(background.content, precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
-        values, slopes = jnp.split(output.astype(jnp.float64), 2, axis=-1)
-        return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=values, slopes=slopes)
+        return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output)
 
     def at(self, lna):
-        """Perturbations at the given ln(a), with a cubic interpolation between steps, and their derivatives with respect to ln(a).
+        """Perturbations at the given ln(a), a dictionary of arrays of shape (len(lna), number of wavenumbers). They are 0 before the start of the integration."""
+        nodes = library.STEP_NODES
+        scales = np.array([np.prod(node - np.delete(nodes, index)) for index, node in enumerate(nodes)])
 
-        Each is of shape (len(lna), number of wavenumbers, 3 or 4).
-        """
-        def between_steps(target, nodes, values, slopes):
-            index = jnp.clip(jnp.searchsorted(nodes, target, side='left', method='scan_unrolled'), 1, len(nodes) - 1)
-            step = nodes[index] - nodes[index - 1]
-            t = (target - nodes[index - 1]) / step
-            value = ((1. + 2. * t) * (1. - t)**2 * values[index - 1] + t * (1. - t)**2 * step * slopes[index - 1]
-                     + t**2 * (3. - 2. * t) * values[index] + t**2 * (t - 1.) * step * slopes[index])
-            slope = (6. * t * (1. - t) * (values[index] - values[index - 1]) / step + (1. - t) * (1. - 3. * t) * slopes[index - 1]
-                     + t * (3. * t - 2.) * slopes[index])
-            return value, slope
+        def in_step(target, ends, values):
+            index = jnp.clip(jnp.searchsorted(ends, target, side='left', method='scan_unrolled') - 1, 0, len(values) - 1)
+            t = jnp.clip((target - ends[index]) / (ends[index + 1] - ends[index]), 0., 1.)
+            # polynomial through the nodes, like the continuous extension of the integrator
+            weights = jnp.stack([jnp.prod(jnp.delete(t - nodes, node, assume_unique_indices=True)) for node in range(len(nodes))]) / scales
+            return jnp.where(target < ends[0], 0., weights @ values[index])
 
-        return jax.vmap(jax.vmap(between_steps, in_axes=(None, 0, 0, 0)), in_axes=(0, None, None, None))(jnp.atleast_1d(lna), self.lna, self.values, self.slopes)
+        values = jax.vmap(jax.vmap(in_step, in_axes=(None, 0, 0)), in_axes=(0, None, None))(jnp.atleast_1d(lna), self.lna, self.values)
+        return dict(zip(self.NAMES, jnp.moveaxis(values, -1, 0)))

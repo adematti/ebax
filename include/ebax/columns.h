@@ -57,21 +57,43 @@ HOSTDEVICE constexpr double neutrino_damping(int lmax, int l) {
     return values[lmax == LONG][l];
 }
 
-// A rate computed from others: rate[numerator] / (1 + factor * rate[denominator])
+// The same for photons, up to the multipole PHOTONS for temperature and PHOTONS_POLARIZATION for polarization, with the coupling of the last multipole to the previous
+// one, in units of k / aH: optimized for the response in time of the multipoles 0 to 2, during decoupling. See tools/photon_cut.py.
+constexpr int PHOTONS = 12, PHOTONS_POLARIZATION = 10;
+HOSTDEVICE constexpr double photon_damping(int lmax, int l) {
+    constexpr double values[2][PHOTONS + 1] = {{0., 0., 0., 0., 0., 0., 0., 0.0161, 0.0398, 0., 0.90385}, {0., 0., 0., 0., 0., 0., 0., 0.00461, 0.01362, 0.03198, 0.06277, 0., 1.04736}};
+    return values[lmax == PHOTONS][l];
+}
+HOSTDEVICE constexpr double photon_coupling(int lmax) {return lmax == PHOTONS ? 1.11534 : 0.94689;}
+
+// A rate computed from others: rate[numerator] / (offset + factor * rate[denominator])
 struct Ratio {
     int numerator, denominator;
-    double factor;
+    double offset, factor;
+};
+
+// What is kept of the perturbations
+enum Observable {
+    CDM_CONTRAST,     // density contrasts in the synchronous gauge
+    BARYON_CONTRAST,
+    CDM_VELOCITY,     // theta / aH in the Newtonian gauge
+    BARYON_VELOCITY,  // theta / k in the Newtonian gauge
+    MONOPOLE,         // Theta_0 + psi: temperature of photons in the Newtonian gauge, with the gravitational potential. 0 once radiation streams.
+    POLARIZATION,     // F_2 + G_0 + G_2, eight times the source of polarization. 0 once radiation streams.
+    WEYL,             // (phi + psi) / 2
+    MASSIVE_CONTRAST  // density contrast of massive neutrinos, relative to their density without mass
 };
 
 // Cdm, baryons, photons, massless neutrinos and a cosmological constant
 struct Minimal {
     static constexpr int NBINS = 0;
     static constexpr bool DARK_ENERGY = false;
-    static constexpr int NCOLUMNS = MINIMAL_NCOLUMNS, NRATIOS = 0, NRATES = NCOLUMNS;
-    static constexpr int NOBSERVED = 3;  // density contrasts of cdm and baryons, and eta
+    static constexpr int NCOLUMNS = MINIMAL_NCOLUMNS, NRATIOS = 2, NRATES = NCOLUMNS + NRATIOS;
+    static constexpr int RATE = NCOLUMNS, RATE2 = NCOLUMNS + 1;  // aH / k and its square
+    static constexpr int NOUTPUTS = MASSIVE_CONTRAST;
 
     HOSTDEVICE static constexpr int power(int column) {return wavenumber_power(column);}
-    HOSTDEVICE static constexpr Ratio ratio(int) {return {UNIT, UNIT, 0.};}
+    HOSTDEVICE static constexpr Ratio ratio(int index) {return {UNIT, index == 0 ? INVERSE_RATE : INVERSE_RATE2, 0., 1.};}
 };
 
 // The same with massive neutrinos, and dark energy that follows the parameterized post-Friedmann prescription (Fang, Hu & Lewis 2008)
@@ -79,14 +101,15 @@ struct Extended {
     static constexpr int NBINS = 3;  // momentum bins of massive neutrinos
     static constexpr bool DARK_ENERGY = true;
     static constexpr int SPEED = STREAMING_SPEED + NBINS, INVERSE_SPEED = SPEED + NBINS;  // v and 1 / v in the first bin, then the others
-    static constexpr int NCOLUMNS = INVERSE_SPEED + NBINS, NRATIOS = 2, NRATES = NCOLUMNS + NRATIOS;
-    static constexpr int DARK_RESPONSE = NCOLUMNS, DARK_SUPPRESSION = NCOLUMNS + 1;
-    static constexpr int NOBSERVED = 4;  // and the density contrast of massive neutrinos, relative to their density without mass
+    static constexpr int NCOLUMNS = INVERSE_SPEED + NBINS, NRATIOS = 4, NRATES = NCOLUMNS + NRATIOS;
+    static constexpr int RATE = NCOLUMNS, RATE2 = NCOLUMNS + 1, DARK_RESPONSE = NCOLUMNS + 2, DARK_SUPPRESSION = NCOLUMNS + 3;
+    static constexpr int NOUTPUTS = MASSIVE_CONTRAST + 1;
     static constexpr double DARK_SCALE2 = 0.16;  // square of the scale below which dark energy is smooth, relative to the Hubble radius: c_Gamma^2
 
     HOSTDEVICE static constexpr int power(int column) {return column >= STREAMING_SPEED && column < SPEED ? 1 : wavenumber_power(column);}
     HOSTDEVICE static constexpr Ratio ratio(int index) {
-        return index == 0 ? Ratio{UNIT, INVERSE_RATE2, DARK_SCALE2} : Ratio{INVERSE_RATE2, INERTIA, 3.};
+        if (index < 2) return Minimal::ratio(index);
+        return index == 2 ? Ratio{UNIT, INVERSE_RATE2, 1., DARK_SCALE2} : Ratio{INVERSE_RATE2, INERTIA, 1., 3.};
     }
 
     // The constants below are computed by tools/neutrino_constants.py.
