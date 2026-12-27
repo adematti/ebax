@@ -5,6 +5,7 @@ are on fixed grids, for a fiducial cosmology, with Bessel functions calculated o
 stand for distances ``scale`` times larger and wavenumbers ``scale`` times smaller: k chi is the same.
 """
 from dataclasses import dataclass
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -12,8 +13,26 @@ import numpy as np
 
 from . import library
 from .background import LNA, cumulative_integral, interpolate, primordial_spectrum
-from .interpolation import MultipoleGrid, PiecewiseChebyshev
+from .interpolation import MultipoleGrid, PiecewiseChebyshev, matmul
 from .lensing import limber_potential
+
+
+@dataclass(frozen=True)
+class MultipoleRange:
+    """Distances and wavenumbers of the integrals for a range of multipoles.
+
+    first : smallest multipole; the largest one is before the first one of the next range.
+    turns : step of the integral over k, relative to pi over the distance to the CMB, the shortest period of the square of a transfer function. It can be larger than 1
+        at large multipoles, if only distances around recombination count: j_l(k chi) oscillates in k chi with the frequency sqrt(1 - (l / k chi)^2), and contributions of large k are small.
+    from_cmb : only distances up to this one from the CMB (Mpc) count.
+    stride : one distance out of ``stride`` is used.
+    exact_potential : whether to calculate the power spectrum of the lensing potential without the Limber approximation.
+    """
+    first: int
+    turns: float
+    from_cmb: float = np.inf
+    stride: int = 1
+    exact_potential: bool = False
 
 
 @dataclass(frozen=True)
@@ -21,29 +40,29 @@ class Sampling:
     """Precision of the integrals over the line of sight and the wavenumber.
 
     k_edges, k_sizes : intervals of wavenumber (1/Mpc), and number of wavenumbers in each, where perturbations are integrated.
-    k_lensing, k_lensing_size : largest wavenumber for lensing (1/Mpc), and number of those beyond the previous ones; the gravitational potential is extrapolated.
-    tolerance, tolerance_lensing : relative tolerance on the perturbations at these wavenumbers.
-    exact_potential : below this multipole, the power spectrum of the lensing potential does not use the Limber approximation.
-    k_step : step of the integral over k (1/Mpc), smaller than pi over the distance to the CMB, for k larger than ``k_turn``. Smaller k have uniform steps in ln(k).
+    k_damping : scale (1/Mpc) of :meth:`damping`.
+    k_lensing : largest wavenumber for lensing (1/Mpc); the gravitational potential is extrapolated.
+    k_sizes_lensing : numbers of wavenumbers beyond the last one of ``k_edges``, and per unit of ln(k).
+    tolerance_lensing : relative tolerance on the perturbations there, if they are only for lensing.
+    ranges : of multipoles, with the distances and wavenumbers of their integrals.
+    k_turn : steps of the integral over k are uniform in k above this wavenumber (1/Mpc), and in ln(k) below it.
     step : between distances around recombination (Mpc), up to ``width`` from it.
     step_growth : then, increase of the step with the distance from recombination, until it reaches ``step_late``.
     step_near : step relative to the distance from the observer, close to it.
     resolution : two values of k times the step between which contributions are suppressed, since the Bessel functions are no longer sampled.
     k_band : wavenumbers of each multipole l extend to (l + k_band * sqrt(l / (l + 50))) / distance to the CMB.
-    late_multipole : above this multipole, only the times around recombination count...
-    late_distance : ... up to this distance from it (Mpc).
-    ell_spacing : between multipoles where the spectra are calculated.
+    ell_spacing, ell_spacing_potential : between multipoles where the spectra are calculated, and that of the lensing potential.
     ell_margin : multipoles beyond the largest one of the lensed spectra: these receive power from the lensing potential at much larger ones.
     block_size : number of multipoles that share a table of Bessel functions.
     """
-    k_edges: tuple = (5e-6, 0.02, 0.9)
-    k_sizes: tuple = (70, 110)
+    k_edges: tuple = (5e-6, 0.012, 0.9)
+    k_sizes: tuple = (50, 85)
+    k_damping: float = 0.14
     k_lensing: float = 2.
-    k_lensing_size: int = 12
-    tolerance: float = 1e-3
+    k_sizes_lensing: tuple = (10, 3.)
     tolerance_lensing: float = 1e-2
-    exact_potential: int = 15
-    k_step: float = 1.9e-4
+    ranges: tuple = (MultipoleRange(2, 0.84, exact_potential=True), MultipoleRange(15, 0.84), MultipoleRange(400, 0.94, from_cmb=800.),
+                     MultipoleRange(3000, 1.1, from_cmb=800.), MultipoleRange(6000, 1.3, from_cmb=800.))
     k_turn: float = 2.5e-3
     step: float = 2.
     width: float = 100.
@@ -52,22 +71,85 @@ class Sampling:
     step_near: float = 0.1
     resolution: tuple = (1.5, 3.)
     k_band: float = 2500.
-    late_multipole: int = 400
-    late_distance: float = 800.
-    ell_spacing: float = 40.
+    ell_spacing: float = 60.
+    ell_spacing_potential: float = 400.
     ell_margin: int = 4000
     block_size: int = 16
 
+    def damping(self, k):
+        """Approximate damping of the sources by diffusion: divided by this function, they are interpolated in k with the same accuracy everywhere."""
+        return jnp.exp(-jnp.minimum(k, self.k_edges[-1]) / self.k_damping)
 
-def differentiation_matrix(size, width=9):
-    """Matrix of the derivative of functions sampled with a unit step: finite differences between ``width`` points."""
-    matrix = np.zeros((size, size))
-    for row in range(size):
-        first = min(max(row - width // 2, 0), size - width)
-        offsets = np.arange(first, first + width) - row
-        powers = offsets[None, :].astype('f8')**np.arange(width)[:, None]
-        matrix[row, first:first + width] = np.linalg.solve(powers, np.eye(width)[1])
-    return matrix
+
+class Differentiation:
+    """Function that returns the derivative along the first axis of an array sampled with a unit step, divided by ``steps``: finite differences between ``width`` points."""
+    def __init__(self, steps, width=9):
+        size = len(steps)
+        self.points = np.clip(np.arange(size) - width // 2, 0, size - width)[:, None] + np.arange(width)
+        offsets = self.points - np.arange(size)[:, None]
+        powers = offsets[:, None, :].astype('f8')**np.arange(width)[:, None]
+        self.weights = np.linalg.solve(powers, np.broadcast_to(np.eye(width)[:, 1:2], (size, width, 1)))[..., 0] / steps[:, None]
+
+    def __call__(self, values): return jnp.einsum('ij,ijk->ik', self.weights, values[self.points])
+
+
+class Integral:
+    """Wavenumbers, distances and Bessel functions of the integrals for a range of multipoles.
+
+    Parameters
+    ----------
+    ell : multipoles.
+    line_of_sight : LineOfSight.
+    options : MultipoleRange.
+    """
+    def __init__(self, ell, line_of_sight, options):
+        sampling, distance = line_of_sight.sampling, line_of_sight.fiducial_distance
+        self.exact_potential, self.damping = options.exact_potential, sampling.damping
+        # From the farthest distance. The variable of the integral over the distance is the index.
+        self.distances = slice(0, int(np.sum(line_of_sight.distances >= distance - options.from_cmb)), options.stride)
+        distances, steps = line_of_sight.distances[self.distances], options.stride * line_of_sight.steps[self.distances]
+        weights = steps * np.where(np.isin(np.arange(len(steps)), [0, len(steps) - 1]), 0.5, 1.)
+
+        def smallest(ell): return max(ell - 4. * ell**(1. / 3.) - 1., 0.) / distances[0]
+        def largest(ell): return (ell + sampling.k_band * np.sqrt(ell / (ell + 50.))) / distance
+
+        # Wavenumbers of the integral, the variable of which is the index, and their weights for an integral over ln(k), with some margin for other cosmologies
+        step = options.turns * np.pi / distance
+        fine = np.geomspace(max(sampling.k_edges[0] * 1.1, smallest(ell[0])), min(sampling.k_edges[-1] / 1.1, largest(ell[-1])), 400000)
+        turn = sampling.k_turn * (fine[0] < sampling.k_turn)
+        index = (fine + turn * np.log(fine / fine[0])) / step
+        self.k = np.interp(np.arange(np.ceil(index[0]), index[-1]), index, fine)
+        self.k_weights = step / (self.k + turn)
+        phase, (low, high) = self.k[:, None] * steps, sampling.resolution
+        weights = weights * np.cos(0.5 * np.pi * np.clip((phase - low) / (high - low), 0., 1.))**2
+        self.blocks = []  # groups of multipoles that use the same wavenumbers, and their Bessel functions, multiplied by the weights
+        for ell in np.array_split(ell, int(np.ceil(len(ell) / sampling.block_size))):
+            rows = slice(*(int(np.searchsorted(self.k, limit)) for limit in [smallest(ell[0]), largest(ell[-1])]))
+            table = library.cpu.spherical_bessel(ell, self.k[rows, None] * distances) * weights[rows].astype('f4')
+            self.blocks.append((ell, rows, jnp.asarray(np.moveaxis(table, 0, 1), dtype=line_of_sight.dtype)))
+
+    def __call__(self, wavenumbers, sources, scale, primordial):
+        """Power spectra 'tt', 'ee', 'te', and 'pp' with ``exact_potential``, at the multipoles of the range.
+
+        Parameters
+        ----------
+        wavenumbers : PiecewiseChebyshev, the nodes of which are those of the sources.
+        sources : of temperature, polarization and lensing, divided by :meth:`Sampling.damping`.
+        scale : distance to the CMB relative to the fiducial one.
+        primordial : function of the wavenumber, primordial power spectrum.
+        """
+        k = self.k / scale
+        interpolation = wavenumbers.matrices(k, expected=self.k)
+        # wavenumber first, then distance, and temperature, polarization or lensing
+        sources = jnp.stack([wavenumbers.product(interpolation, source[self.distances].T.astype(self.blocks[0][-1].dtype)) for source in sources[:3 if self.exact_potential else 2]], axis=-1)
+        primordial = 4. * np.pi * primordial(k) * self.k_weights * scale**2 * self.damping(k)**2
+        spectra = []
+        for ell, rows, table in self.blocks:
+            transfer = matmul(table, sources[rows]).astype('f8')  # wavenumber, multipole, temperature, polarization or lensing
+            temperature, polarization = transfer[..., 0], transfer[..., 1] * np.sqrt((ell + 2.) * (ell + 1.) * ell * (ell - 1.))
+            products = {'tt': temperature**2, 'ee': polarization**2, 'te': temperature * polarization} | ({'pp': transfer[..., 2]**2} if self.exact_potential else {})
+            spectra.append({name: primordial[rows] @ product for name, product in products.items()})
+        return {name: jnp.concatenate([block[name] for block in spectra]) for name in spectra[0]}
 
 
 @jax.tree_util.register_dataclass
@@ -98,16 +180,22 @@ class LineOfSight:
     ----------
     ell_max : largest multipole.
     background, thermodynamics : of the fiducial cosmology.
+    k_max : largest wavenumber where perturbations are integrated (1/Mpc), if it is larger than ``sampling.k_lensing``.
+    precision : of the matrix products, 'standard' for single precision, or 'double'.
     """
-    def __init__(self, ell_max, background, thermodynamics, sampling=Sampling()):
-        self.sampling = sampling
-        self.wavenumbers = PiecewiseChebyshev([*sampling.k_edges, sampling.k_lensing], [*sampling.k_sizes, sampling.k_lensing_size + 1], [False] * len(sampling.k_sizes) + [True])
+    def __init__(self, ell_max, background, thermodynamics, sampling=Sampling(), k_max=0., precision='standard'):
+        self.dtype = library.PRECISIONS[precision]
+        self.sampling, k_max, size = sampling, max(k_max, sampling.k_lensing), sampling.k_sizes_lensing
+        size = int(size[0] + size[1] * np.log(k_max / sampling.k_edges[-1]))
+        self.wavenumbers = PiecewiseChebyshev([*sampling.k_edges, k_max], [*sampling.k_sizes, size + 1], [False] * len(sampling.k_sizes) + [True])
         self.multipoles = MultipoleGrid(ell_max, sampling.ell_spacing)
+        self.multipoles_potential = MultipoleGrid(ell_max, sampling.ell_spacing_potential, among=self.multipoles.nodes)
         visibility = Visibility.compute(background, thermodynamics)
         self.fiducial_distance = float(visibility.distance)
         self._set_distances(background, visibility)
-        self._set_wavenumbers()
-        self._set_blocks()
+        nodes, bounds = self.multipoles.nodes, [options.first for options in sampling.ranges] + [np.inf]
+        self.integrals = [Integral(ell, self, options) for options, first, last in zip(sampling.ranges, bounds[:-1], bounds[1:])
+                          if len(ell := nodes[(nodes >= first) & (nodes < last)])]
 
     def _set_distances(self, background, visibility):
         """Distances, from the farthest one, the variable of the integral being the index: its derivative with respect to it is minus ``steps``."""
@@ -123,54 +211,25 @@ class LineOfSight:
         nodes = np.linspace(0., index[-1], size)[::-1]
         self.distances = np.interp(nodes, index, fine)
         self.steps = np.interp(self.distances, fine, step) * index[-1] / (size - 1)
-        self.derivative = -differentiation_matrix(size) / self.steps[:, None]  # with respect to the distance
-        self.weights = self.steps.copy()
-        self.weights[[0, -1]] *= 0.5
-
-    def _set_wavenumbers(self):
-        """Wavenumbers of the integral, the variable of which is the index, and their weights for an integral over ln(k)."""
-        sampling = self.sampling
-        low, high = sampling.k_edges[0] * 1.1, sampling.k_edges[-1] / 1.1  # margin for other cosmologies
-        fine = np.geomspace(low, high, 400000)
-        index = (fine + sampling.k_turn * np.log(fine / low)) / sampling.k_step
-        self.k = np.interp(np.arange(np.ceil(index[0]), index[-1]), index, fine)
-        self.k_weights = sampling.k_step / (self.k + sampling.k_turn)
-
-    def _set_blocks(self):
-        """Tables of Bessel functions, with the taper and the weights of the integral, for groups of multipoles that use the same distances and wavenumbers."""
-        sampling, nodes = self.sampling, self.multipoles.nodes
-        groups = [part for group in [nodes[nodes < sampling.late_multipole], nodes[nodes >= sampling.late_multipole]] if len(group)
-                  for part in np.array_split(group, int(np.ceil(len(group) / sampling.block_size)))]
-        phase = self.k[:, None] * self.steps
-        low, high = sampling.resolution
-        taper = np.cos(0.5 * np.pi * np.clip((phase - low) / (high - low), 0., 1.))**2
-        self.blocks = []
-        for ell in groups:
-            nearest = 0. if ell[-1] < sampling.late_multipole else self.fiducial_distance - sampling.late_distance
-            times = slice(0, int(np.sum(self.distances >= nearest)))
-            largest = (ell[-1] + sampling.k_band * np.sqrt(ell[-1] / (ell[-1] + 50.))) / self.fiducial_distance
-            smallest = max(ell[0] - 4. * ell[0]**(1. / 3.) - 1., 0.) / self.distances[0]
-            wavenumbers = slice(int(np.searchsorted(self.k, smallest)), int(np.searchsorted(self.k, largest)))
-            arguments = self.k[wavenumbers, None] * self.distances[times]
-            table = library.cpu.spherical_bessel(ell, arguments) * (taper[wavenumbers, times] * self.weights[times]).astype('f4')
-            self.blocks.append((ell, wavenumbers, times, jnp.asarray(np.moveaxis(table, 0, 1))))
+        self.derivative = Differentiation(-self.steps)  # with respect to the distance
 
     @property
     def table_size(self):
         """Memory of the tables, in bytes."""
-        return sum(table.nbytes for *_, table in self.blocks)
+        return sum(table.nbytes for integral in self.integrals for *_, table in integral.blocks)
 
     def sources(self, background, visibility, perturbations, k, scale):
         """Sources of temperature, polarization and lensing, at the distances of the grid times ``scale``: each of shape (number of distances, number of wavenumbers k)."""
         distances = scale * self.distances
         lna = interpolate(background.tau[-1] - distances, background.tau, LNA)
-        derivative = -self.derivative / scale  # with respect to time
+        def derivative(values): return -self.derivative(values) / scale  # with respect to time
+
         rate, transmission = (interpolate(lna, LNA, values)[:, None] for values in [visibility.rate, visibility.transmission])
-        values = perturbations.at(lna)
+        values = perturbations.at(lna, 'velocity_b', 'weyl')
         polarization = rate * values['polarization']
         # gravity, and motions along the line of sight, with integrals by parts
-        flux = rate * values['velocity_b'] / k + 3. / 16. * (derivative @ polarization) / k**2
-        temperature = rate * (values['monopole'] + values['polarization'] / 16.) + 2. * transmission * (derivative @ values['weyl']) + derivative @ flux
+        flux = rate * values['velocity_b'] / k + 3. / 16. * derivative(polarization) / k**2
+        temperature = rate * (values['monopole'] + values['polarization'] / 16.) + 2. * transmission * derivative(values['weyl']) + derivative(flux)
         distances = scale * np.maximum(self.distances, 1.)[:, None]  # the last one is 0, where Bessel functions are 0
         lensing = 2. * values['weyl'] * jnp.maximum(1. / distances - 1. / visibility.distance, 0.)
         return temperature, 3. / 16. * polarization / (k * distances)**2, lensing
@@ -187,29 +246,19 @@ class LineOfSight:
         # The spectra do not depend on it, but it matters for gradients: with fixed distances, a change of the distance to the CMB would shift the phases of
         # the transfer functions, by large amounts that almost cancel out in the spectra.
         scale = visibility.distance / self.fiducial_distance
-        sources = self.sources(background, visibility, perturbations, self.wavenumbers.nodes, scale)
-        k = self.k / scale
-        interpolation = self.wavenumbers.matrix(k)
-        # wavenumber first, then distance, and temperature, polarization or lensing
-        sources = jnp.stack([interpolation @ source.T for source in sources], axis=-1)
-        primordial = 4. * np.pi * primordial_spectrum(params, k) * self.k_weights * scale**2
-        spectra = {name: [] for name in ['tt', 'ee', 'te', 'pp']}
-        for ell, wavenumbers, times, table in self.blocks:
-            exact = ell[0] < self.sampling.exact_potential
-            # wavenumber, multipole, temperature, polarization or lensing; sums in single precision would add noise to the polarization, 0.6% beyond l = 7000 on a GPU
-            transfer = jnp.matmul(table.astype('f8'), sources[wavenumbers, times, :3 if exact else 2])
-            temperature, polarization = transfer[..., 0], transfer[..., 1] * np.sqrt((ell + 2.) * (ell + 1.) * ell * (ell - 1.))
-            products = {'tt': temperature**2, 'ee': polarization**2, 'te': temperature * polarization} | ({'pp': transfer[..., 2]**2} if exact else {})
-            for name, product in products.items(): spectra[name].append(primordial[wavenumbers] @ product)
-        spectra = {name: jnp.concatenate(spectrum) for name, spectrum in spectra.items() if spectrum}
-        ell = self.multipoles.nodes
+        nodes = self.wavenumbers.nodes
+        sources = [source / self.sampling.damping(nodes) for source in self.sources(background, visibility, perturbations, nodes, scale)]
+        spectra = [integral(self.wavenumbers, sources, scale, partial(primordial_spectrum, params)) for integral in self.integrals]
+        spectra, exact = {name: jnp.concatenate([spectrum[name] for spectrum in spectra]) for name in ['tt', 'ee', 'te']}, [spectrum['pp'] for spectrum in spectra if 'pp' in spectrum]
+        ell = self.multipoles_potential.nodes
 
         def limber(ell, boost=None): return limber_potential(params, background, perturbations, self.wavenumbers, visibility.distance, ell, boost=boost)
 
-        potential, exact = limber(ell, boost), ell < self.sampling.exact_potential
-        if exact.any():
+        potential = limber(ell, boost)
+        if exact:
+            exact = jnp.concatenate(exact)
+            size = int(np.sum(ell <= self.multipoles.nodes[len(exact) - 1]))
             # non-linear corrections, that are small on these scales, remain in the Limber approximation
-            linear = limber(ell[exact]) if boost is not None else potential[exact]
-            potential = potential.at[exact].add(spectra['pp'][:exact.sum()] - linear)
-        spectra['pp'] = potential
-        return {name: self.multipoles(spectrum, power=2 if name == 'pp' else 1) for name, spectrum in spectra.items()}
+            linear = limber(ell[:size]) if boost is not None else potential[:size]
+            potential = potential.at[:size].add(exact[np.searchsorted(self.multipoles.nodes, ell[:size])] - linear)
+        return {name: self.multipoles(spectrum) for name, spectrum in spectra.items()} | {'pp': self.multipoles_potential(potential, power=2)}

@@ -181,9 +181,12 @@ class Perturbations:
         output = library.perturbations(background.content, precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output)
 
-    def at(self, lna):
-        """Perturbations at the given ln(a), a dictionary of arrays of shape (len(lna), number of wavenumbers). They are 0 before the start of the integration."""
-        nodes = library.STEP_NODES
+    def at(self, lna, first=NAMES[0], last=NAMES[-1]):
+        """Perturbations at the given ln(a), a dictionary of arrays of shape (len(lna), number of wavenumbers). They are 0 before the start of the integration.
+
+        first, last : only those between these two in ``NAMES``, to be faster.
+        """
+        nodes, columns = library.STEP_NODES, slice(self.NAMES.index(first), self.NAMES.index(last) + 1)
         scales = np.array([np.prod(node - np.delete(nodes, index)) for index, node in enumerate(nodes)])
 
         def in_step(target, ends, values):
@@ -193,5 +196,5 @@ class Perturbations:
             weights = jnp.stack([jnp.prod(jnp.delete(t - nodes, node, assume_unique_indices=True)) for node in range(len(nodes))]) / scales
             return jnp.where(target < ends[0], 0., weights @ values[index])
 
-        values = jax.vmap(jax.vmap(in_step, in_axes=(None, 0, 0)), in_axes=(0, None, None))(jnp.atleast_1d(lna), self.lna, self.values)
-        return dict(zip(self.NAMES, jnp.moveaxis(values, -1, 0)))
+        values = jax.vmap(jax.vmap(in_step, in_axes=(None, 0, 0)), in_axes=(0, None, None))(jnp.atleast_1d(lna), self.lna, self.values[..., columns])
+        return dict(zip(self.NAMES[columns], jnp.moveaxis(values, -1, 0)))

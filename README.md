@@ -27,11 +27,10 @@ The spectra of the CMB up to l = 9500, on the same GPU, with `extended` (2026-12
 
 | Cosmologies | lensed spectra | with their gradient |
 |---|---|---|
-| 1 | 24 | 54 |
-| 16 | 48 | 156 |
-| 64 | 167 | 561 |
+| 1 | 25 | 50 |
+| 64 | 78 | 262 |
 
-A batch of 64 takes 17 GB with its gradient, and each function takes about a minute to compile. On 64 CPU threads, one cosmology takes about 0.5 s, 1.3 s with its gradient (measured with half the present margin for lensing).
+A batch of 64 takes 7 GB with its gradient, and each function takes less than a minute to compile. Most of the time is that of the perturbations.
 
 The engine `ebax` of cosmoprimo gives access to P(k), to velocities, to the sound horizon and to the spectra of the CMB, with the non-linear corrections of HMcode-2020.
 Not there yet: curvature, tensor modes, and the correlation of the lensing potential with temperature and polarization.
@@ -44,7 +43,7 @@ jax.config.update('jax_enable_x64', True)
 from ebax import Model
 
 model = Model()  # chooses the time steps, for a fiducial cosmology
-power = jax.jit(lambda params: model(params).matter_power([0., 1.]))  # Mpc^3, at the wavenumbers model.grid.k in 1/Mpc
+power = jax.jit(lambda params: model(params).matter_power([0., 1.]))  # Mpc^3, at the wavenumbers model.k in 1/Mpc
 power({'h': 0.67, 'omega_cdm': 0.12})
 jax.vmap(power)({'h': h, 'omega_cdm': omega_cdm})  # arrays of parameters: one call of the solvers for the whole batch
 jax.jit(jax.value_and_grad(lambda params: power(params).sum()))({'h': 0.67, 'omega_cdm': 0.12})  # with jax.vmap inside or outside
@@ -107,15 +106,19 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 - The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase. The tolerance is 150 times smaller when
   the wavenumber enters the horizon, where almost all the error on P(k) is made. This error is 1e-4 at the fiducial cosmology with the default tolerance, and
   up to 3e-4 for others in a wide prior.
-- Single precision is enough, except in tight coupling, recombination and the projection of the sources of the CMB, which run in double precision. The exponentials, logarithms and
-  square roots of recombination are in single precision, which is several times faster on a GPU.
+- Single precision is enough, except in tight coupling, recombination and lensing, which run in double precision. The exponentials, logarithms and
+  square roots of recombination are in single precision, which is several times faster on a GPU. Matrix products ask for it explicitly: on some GPUs, the default of JAX has
+  only 10 bits of precision (TF32), which adds 0.1 to 0.6% of noise to the polarization beyond l = 5000.
 - The heating of baryons by reionization is neglected.
-- The CMB needs 193 wavenumbers: transfer functions are integrals over the line of sight of sources that are smooth in k, and that are interpolated by Chebyshev
-  polynomials. Bessel functions are tabulated once, on a grid of distances and wavenumbers that is stretched with the distance to the CMB, which leaves their
-  argument k chi unchanged. The gradient follows this stretching: with a fixed grid, it would be the sum of large terms that almost cancel out.
+- The CMB needs about 150 wavenumbers: transfer functions are integrals over the line of sight of sources that are smooth in k, and that are interpolated by Chebyshev
+  polynomials, after division by an approximate damping. The matter power spectrum of the same model is interpolated from these wavenumbers too, with the same accuracy as its direct
+  integration. Bessel functions are tabulated once, on a grid of distances and wavenumbers that is stretched with the distance to the CMB, which leaves their
+  argument k chi unchanged. Large multipoles only use distances around recombination. The step in k resolves the oscillations of the squared transfer functions: with larger
+  steps, some k always has an integer number of oscillations per step, since their frequency grows from 0 at k chi = l. The gradient follows this stretching: with a fixed grid, it would be the sum of large terms that almost cancel out.
 - The spectrum of the lensing potential is an exact integral below L = 15, and the Limber approximation above, which is then accurate to 0.25% at worst, and to 0.01% beyond
-  L = 30. Beyond 2 /Mpc, k^2 times the potential is a linear function of ln(k).
-- Lensing goes through correlation functions on the sphere, in double precision, for the difference with the spectra before lensing only.
+  L = 30. Beyond the last wavenumber (2 /Mpc, or more if the matter power spectrum needs it), k^2 times the potential is a linear function of ln(k).
+- Lensing goes through correlation functions on the sphere, in double precision, for the difference with the spectra before lensing only. Sums over
+  multipoles are over about 300 of them: all but the Wigner functions is a spline through its values there.
 - The gradient is that of the operations of the integration, taken backwards. Its cost does not depend on the number of parameters. The positions of
   the steps and of the switches between sets of variables are constant for it: they only change the result by the error of the integration.
 

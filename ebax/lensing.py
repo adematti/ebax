@@ -1,7 +1,4 @@
 """Gravitational lensing of the CMB: power spectrum of the lensing potential in the Limber approximation, and lensed spectra."""
-from functools import partial
-
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -55,9 +52,9 @@ def limber_potential(params, background, perturbations, wavenumbers, distance, e
     distances = fraction * distance
     lna = interpolate(background.tau[-1] - distances, background.tau, LNA)
     k = (ell[:, None] + 0.5) / distances
-    values = perturbations.at(lna)['weyl']
+    values = perturbations.at(lna, 'weyl', 'weyl')['weyl']
     potential = wavenumbers(k, values)
-    potential = jnp.where(k > wavenumbers.nodes[-1], extrapolate(k, wavenumbers.nodes, values * wavenumbers.nodes**2) / k**2, potential)
+    potential = jnp.where(k > wavenumbers.nodes[-1], extrapolate(k.T, wavenumbers.nodes, values * wavenumbers.nodes**2).T / k**2, potential)
     integrand = distances * primordial_spectrum(params, k) * (potential * (1. - fraction) / distances)**2
     if boost is not None: integrand = integrand * boost(k, jnp.exp(-lna) - 1.)
     return 8. * np.pi**2 / (ell + 0.5)**3 * distance * (integrand @ weights)
@@ -70,44 +67,46 @@ class LensedSpectra:
     through correlation functions, for angles smaller than ``largest_angle``. Double precision is needed: at multipoles of 7000, rounding errors of single precision
     on the correlation functions, dominated by large scales, are 1% of the lensed spectra.
 
+    In sums over multipoles, everything but the Wigner functions varies slowly: it is a spline through its values at a few multipoles, and the sums of the
+    Wigner functions multiplied by this spline are calculated once.
+
     Parameters
     ----------
     ell_max : largest multipole of the lensed spectra.
-    ell_max_unlensed : largest multipole of the spectra before lensing.
+    multipoles : MultipoleGrid of the spectra before lensing.
     largest_angle : the lensed spectrum of B modes is only accurate for multipoles much larger than pi / largest_angle.
     size : number of nodes of the quadrature over the sphere, of which only those at small angles are used.
     """
     PAIRS = [(0, 0), (1, 1), (1, -1), (2, 2), (2, -2), (2, 0), (3, 1), (3, -1), (3, -3), (4, 0), (4, -2), (4, -4)]
 
-    def __init__(self, ell_max, ell_max_unlensed, largest_angle=np.pi / 32., size=None):
-        self.ell_max = ell_max
-        size = size or (ell_max + ell_max_unlensed) // 2 + 1500
+    def __init__(self, ell_max, multipoles, largest_angle=np.pi / 32., size=None):
+        self.ell_max, self.nodes, ell = ell_max, multipoles.nodes, multipoles.ell
+        size = size or (ell_max + ell[-1]) // 2 + 1500
         beta, weights = gauss_legendre(size, int(size * largest_angle / np.pi))
         self.weights = 2. * np.pi * weights * np.cos(0.5 * np.pi * np.clip(5. * (beta / largest_angle - 0.8), 0., 1.))**2
-        self.ell = np.arange(2, ell_max_unlensed + 1)
-        self.functions = {pair: jnp.asarray(wigner_d(*pair, beta, ell_max_unlensed)[2:]) for pair in self.PAIRS}
+        # the spline goes through ell (ell + 1) C_ell, multiplied by functions of ell
+        spline = multipoles.matrix.T * (2. * ell + 1.) / (4. * np.pi * ell * (ell + 1.))
+        self.total, self.sums, self.functions = spline.sum(axis=-1), {}, {}
+        for pair in self.PAIRS:
+            function = wigner_d(*pair, beta, ell[-1])[2:]
+            self.sums[pair] = jnp.asarray(spline @ function)
+            if pair in [(0, 0), (2, 0), (2, 2), (2, -2)]: self.functions[pair] = jnp.asarray(function[:ell_max - 1])
 
     def __call__(self, spectra):
         """spectra : dictionary of C_l before lensing, 'tt', 'ee', 'te', and that of the lensing potential 'pp', for multipoles from 2. Returns 'tt', 'ee', 'te', 'bb'."""
-        d, ell = self.functions, self.ell
-        size = len(ell)
-        half = 0.5 * ell * (ell + 1.)
-        density = {name: (2. * ell + 1.) / (4. * np.pi) * spectra[name][:size] for name in ['tt', 'ee', 'te', 'pp']}
+        d, half = self.sums, 0.5 * self.nodes * (self.nodes + 1.)
+        density = {name: 2. * half * spectra[name][self.nodes - 2] for name in ['tt', 'ee', 'te', 'pp']}
         deflection = 2. * half * density['pp']
         # variance of the difference of deflections between two directions, and its anisotropic part
-        isotropic, anisotropic = jnp.sum(deflection) - deflection @ d[1, 1], deflection @ d[1, -1]
-
-        @partial(jax.checkpoint, static_argnums=3)  # gradients would keep an array of the size of each table, for each cosmology
-        def term(source, isotropic, functions, order):
-            change = jnp.expm1(-half[:, None] * isotropic)
-            return (source * half**order) @ ((change if order == 0 else 1. + change) * functions)
+        isotropic, anisotropic = self.total @ deflection - deflection @ d[1, 1], deflection @ d[1, -1]
+        change = jnp.expm1(-half[:, None] * isotropic)
 
         def correlation(name, *orders):
             """Lensed correlation function minus the one before lensing. Each order is a dictionary of the coefficients of the Wigner functions."""
-            return sum(anisotropic**order * term(density[name], isotropic, sum(coefficient * d[pair] for pair, coefficient in coefficients.items()), order)
+            return sum(anisotropic**order * ((density[name] * half**order) @ ((change if order == 0 else 1. + change) * sum(coefficient * d[pair] for pair, coefficient in coefficients.items())))
                        for order, coefficients in enumerate(orders))
 
-        def multipoles(correlation, pair): return d[pair][:self.ell_max - 1] @ (self.weights * correlation)
+        def multipoles(correlation, pair): return self.functions[pair] @ (self.weights * correlation)
 
         temperature = correlation('tt', {(0, 0): 1.}, {(1, -1): 1.}, {(0, 0): 0.25, (2, -2): 0.25})
         cross = correlation('te', {(2, 0): 1.}, {(1, 1): 0.5, (3, -1): 0.5}, {(2, 0): 0.375, (4, -2): 0.125})
