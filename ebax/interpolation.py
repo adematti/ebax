@@ -30,24 +30,37 @@ class PiecewiseChebyshev:
             nodes.append(interval if not nodes else interval[1:])  # intervals share their ends
         self.nodes = np.concatenate(nodes)
 
-    def matrix(self, x):
-        """Weights of the nodes, of shape (*shape of x, number of nodes). Beyond the ends, x is replaced with the closest one."""
-        x = jnp.clip(jnp.asarray(x), self.edges[0], self.edges[-1])[..., None]
-        blocks, start = [], 0
+    def _terms(self, x):
+        """For each interval: whether it contains x, its nodes as a slice, and the terms of the barycentric formula, of shape (*shape of x, number of nodes).
+
+        The interpolated function is the sum of its values at the nodes multiplied by these terms, divided by the sum of the terms.
+        """
+        start = 0
         for interval, (size, logarithm) in enumerate(zip(self.sizes, self.logarithmic)):
-            nodes = self.nodes[start:start + size]
+            selection = slice(start, start + size)
+            nodes = self.nodes[selection]
             inside = x <= self.edges[interval + 1] if interval == 0 else (x > self.edges[interval]) & (x <= self.edges[interval + 1])
-            closest = jnp.clip(x, nodes[0], nodes[-1])  # far from the nodes, the sum of the weights below could be 0
+            closest = jnp.clip(x, nodes[0], nodes[-1])[..., None]  # far from the nodes, the sum of the terms could be 0
             distance = jnp.log(closest / nodes) if logarithm else (closest - nodes) / nodes[-1]
             signs = np.where(np.arange(size) % 2 == 0, 1., -1.)
             signs[[0, -1]] *= 0.5
-            weights = signs / jnp.where(jnp.abs(distance) < 1e-15, 1e-15, distance)
-            blocks.append(jnp.where(inside, weights / jnp.sum(weights, axis=-1, keepdims=True), 0.))
+            yield inside, selection, signs / jnp.where(jnp.abs(distance) < 1e-15, 1e-15, distance)
             start += size - 1
-        result, start = jnp.zeros((*x.shape[:-1], len(self.nodes))), 0
-        for size, block in zip(self.sizes, blocks):
-            result = result.at[..., start:start + size].add(block)
-            start += size - 1
+
+    def __call__(self, x, values):
+        """Interpolate functions at x, from their values at the nodes, the last axis of ``values``; the other axes are broadcast with those of x.
+
+        Beyond the ends, x is replaced with the closest one.
+        """
+        x = jnp.clip(x, self.edges[0], self.edges[-1])
+        return sum(jnp.where(inside, jnp.sum(terms * values[..., selection], axis=-1) / jnp.sum(terms, axis=-1), 0.) for inside, selection, terms in self._terms(x))
+
+    def matrix(self, x):
+        """Weights of the nodes, of shape (*shape of x, number of nodes), to interpolate many functions at the same x."""
+        x = jnp.clip(x, self.edges[0], self.edges[-1])
+        result = jnp.zeros((*x.shape, len(self.nodes)))
+        for inside, selection, terms in self._terms(x):
+            result = result.at[..., selection].add(jnp.where(inside[..., None], terms / jnp.sum(terms, axis=-1, keepdims=True), 0.))
         return result
 
 

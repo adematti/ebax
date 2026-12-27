@@ -189,14 +189,15 @@ class LineOfSight:
         scale = visibility.distance / self.fiducial_distance
         sources = self.sources(background, visibility, perturbations, self.wavenumbers.nodes, scale)
         k = self.k / scale
-        interpolation = self.wavenumbers.matrix(k).astype('f4')
+        interpolation = self.wavenumbers.matrix(k)
         # wavenumber first, then distance, and temperature, polarization or lensing
-        sources = jnp.stack([interpolation @ source.T.astype('f4') for source in sources], axis=-1)
+        sources = jnp.stack([interpolation @ source.T for source in sources], axis=-1)
         primordial = 4. * np.pi * primordial_spectrum(params, k) * self.k_weights * scale**2
         spectra = {name: [] for name in ['tt', 'ee', 'te', 'pp']}
         for ell, wavenumbers, times, table in self.blocks:
             exact = ell[0] < self.sampling.exact_potential
-            transfer = jnp.matmul(table, sources[wavenumbers, times, :3 if exact else 2]).astype('f8')  # wavenumber, multipole, temperature, polarization or lensing
+            # wavenumber, multipole, temperature, polarization or lensing; sums in single precision would add noise to the polarization, 0.6% beyond l = 7000 on a GPU
+            transfer = jnp.matmul(table.astype('f8'), sources[wavenumbers, times, :3 if exact else 2])
             temperature, polarization = transfer[..., 0], transfer[..., 1] * np.sqrt((ell + 2.) * (ell + 1.) * ell * (ell - 1.))
             products = {'tt': temperature**2, 'ee': polarization**2, 'te': temperature * polarization} | ({'pp': transfer[..., 2]**2} if exact else {})
             for name, product in products.items(): spectra[name].append(primordial[wavenumbers] @ product)

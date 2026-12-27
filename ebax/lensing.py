@@ -56,7 +56,7 @@ def limber_potential(params, background, perturbations, wavenumbers, distance, e
     lna = interpolate(background.tau[-1] - distances, background.tau, LNA)
     k = (ell[:, None] + 0.5) / distances
     values = perturbations.at(lna)['weyl']
-    potential = jnp.einsum('ldk,dk->ld', wavenumbers.matrix(k), values)
+    potential = wavenumbers(k, values)
     potential = jnp.where(k > wavenumbers.nodes[-1], extrapolate(k, wavenumbers.nodes, values * wavenumbers.nodes**2) / k**2, potential)
     integrand = distances * primordial_spectrum(params, k) * (potential * (1. - fraction) / distances)**2
     if boost is not None: integrand = integrand * boost(k, jnp.exp(-lna) - 1.)

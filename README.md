@@ -23,7 +23,15 @@ Time in ms on an A100, for 100 wavenumbers up to 10 /Mpc and 10 redshifts, in si
 
 In double precision, one cosmology takes 11 ms (`minimal`) or 27 ms (`extended`).
 
-The spectra of the CMB up to l = 9500 take about 0.5 s on 64 CPU threads, 1.3 s with their gradient (`extended`, measured with half the present margin for lensing). They have not been timed on a GPU yet.
+The spectra of the CMB up to l = 9500, on the same GPU, with `extended` (2026-12-27). The gradient is that of a sum over TT and EE.
+
+| Cosmologies | lensed spectra | with their gradient |
+|---|---|---|
+| 1 | 24 | 54 |
+| 16 | 48 | 156 |
+| 64 | 167 | 561 |
+
+A batch of 64 takes 17 GB with its gradient, and each function takes about a minute to compile. On 64 CPU threads, one cosmology takes about 0.5 s, 1.3 s with its gradient (measured with half the present margin for lensing).
 
 The engine `ebax` of cosmoprimo gives access to P(k), to velocities, to the sound horizon and to the spectra of the CMB, with the non-linear corrections of HMcode-2020.
 Not there yet: curvature, tensor modes, and the correlation of the lensing potential with temperature and polarization.
@@ -99,7 +107,7 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 - The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase. The tolerance is 150 times smaller when
   the wavenumber enters the horizon, where almost all the error on P(k) is made. This error is 1e-4 at the fiducial cosmology with the default tolerance, and
   up to 3e-4 for others in a wide prior.
-- Single precision is enough, except in tight coupling and recombination, which run in double precision. The exponentials, logarithms and
+- Single precision is enough, except in tight coupling, recombination and the projection of the sources of the CMB, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU.
 - The heating of baryons by reionization is neglected.
 - The CMB needs 193 wavenumbers: transfer functions are integrals over the line of sight of sources that are smooth in k, and that are interpolated by Chebyshev
