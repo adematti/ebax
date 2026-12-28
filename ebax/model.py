@@ -5,7 +5,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .background import DEFAULT_PARAMETERS, LNA, Background, interpolate, primordial_spectrum
+from .background import CONTENTS, Background, linear_equation_of_state, primordial_spectrum
+from .grid import LNA, interpolate
 from .harmonic import LineOfSight, Sampling
 from .interpolation import PiecewiseChebyshev, extrapolate
 from .lensing import LensedSpectra
@@ -42,9 +43,9 @@ class Solution:
         densities, massive_neutrinos = self.background.densities, self.background.massive_neutrinos
         lna = -jnp.log1p(jnp.atleast_1d(jnp.asarray(z, dtype='f8')))
         perturbations = self.perturbations.at(lna)
-        baryons = self.params['omega_b'] / (self.params['omega_b'] + self.params['omega_cdm'])
+        baryons = interpolate(lna, LNA, densities['baryon'] / (densities['baryon'] + densities['cdm']))[:, None]
         contrasts = {name: perturbations[name] for name in ['delta_cdm', 'delta_b']} | {'theta_cdm': perturbations['velocity_cdm']}
-        nodes, k = self.k if self.wavenumbers is None else self.wavenumbers.nodes, self.k if k is None else k
+        nodes, k = self.k if self.wavenumbers is None else self.background.from_grid(self.wavenumbers.nodes), self.k if k is None else k
         contrasts['theta_b'] = nodes / interpolate(lna, LNA, self.background.aH)[:, None] * perturbations['velocity_b']
         contrasts |= {f'{name}_cb': (1. - baryons) * contrasts[f'{name}_cdm'] + baryons * contrasts[f'{name}_b'] for name in ['delta', 'theta']}
         if massive_neutrinos is None: contrasts['delta_m'] = contrasts['delta_cb']
@@ -55,25 +56,33 @@ class Solution:
             contrasts |= {'delta_ncdm': perturbation / massive, 'delta_m': (cdm_baryon * contrasts['delta_cb'] + perturbation) / (cdm_baryon + massive)}
         if self.wavenumbers is None: return contrasts
 
-        def shape(k): return k**2 / (k**2 + 0.015**2)  # that of contrasts, approximately, for the accuracy at small k
+        def shape(k):
+            """That of contrasts, approximately, for the accuracy at small k: they are proportional to the Laplacian of the potential, plus 3 K times it."""
+            square = k**2 - 3. * self.background.curvature
+            return square / (square + 0.015**2)
 
-        matrices = self.wavenumbers.matrices(k)
-        return {name: jnp.where(k > nodes[-1], extrapolate(k, nodes, values), self.wavenumbers.product(matrices, (values / shape(nodes)).T).T * shape(k)) for name, values in contrasts.items()}
+        matrices = self.wavenumbers.matrices(self.background.to_grid(k))
+        return {name: jnp.where(k > self.wavenumbers.nodes[-1], extrapolate(k, self.wavenumbers.nodes, values), self.wavenumbers.product(matrices, (values / shape(nodes)).T).T * shape(k)) for name, values in contrasts.items()}
 
 
 class Model:
     """Function of the cosmological parameters that returns a :class:`Solution`. It can be compiled with ``jax.jit`` and batched with ``jax.vmap``.
 
-    The time steps are chosen here, with error control, for a fiducial cosmology.
+    The time steps are chosen here, with error control, for a fiducial cosmology and variations around it.
 
     Parameters
     ----------
     k : array, optional
         Wavenumbers in 1/Mpc. With ``ell_max``, perturbations are integrated for those of the CMB, up to the largest k, and interpolated.
     fiducial : dict, optional
-        Cosmological parameters that differ from ``background.DEFAULT_PARAMETERS[content]``.
+        Cosmological parameters that differ from ``background.CONTENTS[content].parameters``.
+    variations : list of dict, optional
+        Other cosmologies for which the time steps are also short enough: parameters that differ from the fiducial ones. The default is ``background.CONTENTS[content].variations``.
     content : str, optional
-        'minimal' for massless neutrinos and a cosmological constant, or 'extended' for massive neutrinos and dark energy with a free equation of state.
+        'minimal' for massless neutrinos and a cosmological constant, 'extended' for massive neutrinos and dark energy, or another one of ``background.CONTENTS``.
+    dark_energy : callable, optional
+        Density of dark energy relative to today, function of the dictionary of parameters and of ln(a). It must be smooth, but can cross 0, and depend on parameters
+        that are only given in ``fiducial``. The default is that of the equation of state w0_fld + wa_fld (1 - a).
     tolerance : float, optional
         Relative tolerance on the perturbations.
     precision : str, optional
@@ -85,15 +94,21 @@ class Model:
     sampling : Sampling, optional
         Precision of the CMB spectra.
     """
-    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, content='minimal', tolerance=1e-3, precision='standard', switches=PhaseSwitches(),
+    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, variations=None, content='minimal', dark_energy=linear_equation_of_state, tolerance=1e-3, precision='standard', switches=PhaseSwitches(),
                  ell_max=None, lensing=True, sampling=Sampling()):
         if not jax.config.jax_enable_x64: raise RuntimeError("ebax needs jax.config.update('jax_enable_x64', True)")
-        self.fiducial = DEFAULT_PARAMETERS[content]
-        self.fiducial = self.update(fiducial or {})
+        fiducial = fiducial or {}
+        self.content, self.dark_energy, self.fiducial = content, dark_energy, CONTENTS[content].parameters
+        if dark_energy is not linear_equation_of_state: self.fiducial = self.fiducial | fiducial
+        self.fiducial = self.update(fiducial)
         self.precision = precision
-        background = Background.compute(self.fiducial)
+        background = Background.compute(self.fiducial, content, dark_energy)
         self.recombination_steps = recombination_steps(self.fiducial, background)
         thermodynamics = Thermodynamics.compute(self.fiducial, background, self.recombination_steps)
+        others = []
+        for params in CONTENTS[content].variations if variations is None else variations:
+            params = self.update(params)
+            others.append((other := Background.compute(params, content, dark_energy), Thermodynamics.compute(params, other, self.recombination_steps)))
         self.k, self.line_of_sight, self.lensed_spectra = np.asarray(k, dtype='f8'), None, None
         if ell_max is not None:
             ell_max_unlensed = ell_max + sampling.ell_margin * lensing
@@ -102,7 +117,7 @@ class Model:
             if lensing: self.lensed_spectra = LensedSpectra(ell_max, self.line_of_sight.multipoles)
             k = self.line_of_sight.wavenumbers.nodes
             tolerance = np.where(k > max(sampling.k_edges[-1], self.k.max()), sampling.tolerance_lensing, tolerance)
-        self.grid = StepGrid(k, background, thermodynamics, tolerance=tolerance, switches=switches)
+        self.grid = StepGrid(k, background, thermodynamics, variations=others, tolerance=tolerance, switches=switches, interpolated=ell_max is not None)
 
     def update(self, params):
         """All parameters, from those that differ from the fiducial ones."""
@@ -112,7 +127,7 @@ class Model:
 
     def __call__(self, params):
         params = self.update(params)
-        background = Background.compute(params)
+        background = Background.compute(params, self.content, self.dark_energy)
         thermodynamics = Thermodynamics.compute(params, background, self.recombination_steps)
         perturbations = Perturbations.compute(background, thermodynamics, self.grid, precision=self.precision)
         return Solution(params, jnp.asarray(self.k), background, thermodynamics, perturbations, None if self.line_of_sight is None else self.line_of_sight.wavenumbers)

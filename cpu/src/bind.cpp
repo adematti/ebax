@@ -8,6 +8,7 @@
 #include "ebax/handlers.h"
 #include "ebax/integrate.h"
 #include "ebax/recombination.h"
+#include "ebax/scalar_field.h"
 #include "bessel.h"
 
 namespace py = pybind11;
@@ -39,9 +40,11 @@ struct Controller {
 //   horizon. Otherwise, most steps would follow their oscillations.
 // - Photons also matter through gravity, and for the anisotropies of the CMB, which need a constant precision on their oscillations, that are damped, as long as
 //   they scatter. This does not count for wavenumbers that only contribute to multipoles larger than 5000, where lensing dominates.
+// - The scalar field of Horndeski gravity matters through its effect on the metric: what counts is this effect, compared with a tenth of that of the density contrast. Otherwise, most
+//   steps would follow its fast oscillations, even when it has almost no effect.
 template <class System>
 struct ErrorScale {
-    double least, least_photon, weight, weight_photon, scattering, contrast;
+    double least, least_photon, weight, weight_photon, scattering, contrast, field = 0., field_rate = 0.;
 
     ErrorScale(double k, const double *y, const Workspace<System> &work) {
         double largest = 0., largest_photon = 0.;
@@ -56,10 +59,17 @@ struct ErrorScale {
         least = std::min(largest, 1.);
         least_photon = least + anisotropies * (std::min(0.3 * largest_photon, least) - least);
         contrast = std::abs(y[CDM]);
+        if constexpr (System::has(HORNDESKI)) {
+            const auto &rates = work.rates[0];
+            field = std::abs(rates[H_FIELD]) + std::abs(rates[H_FIELD_GRADIENT]) + std::abs(rates[E_FIELD]) * (1. + rates[INVERSE_RATE2]);
+            // when the field oscillates, its rate of change is k / aH times larger, which leaves one of the two factors k / aH
+            field_rate = std::abs(rates[H_FIELD_RATE]) + std::abs(rates[E_FIELD_RATE]) * std::sqrt(1. + rates[INVERSE_RATE2]);
+        }
     }
 
     double operator()(int i, double size) const {
         const double gravity = least + std::max(size, contrast);
+        if (System::has(HORNDESKI) && (i == System::FIELD || i == System::FIELD_RATE)) return (size + 0.1 * (least + contrast) / (1e-10 + (i == System::FIELD ? field : field_rate))) / weight;
         if (i >= System::PHOTON && i < System::NEUTRINO) return std::min((least_photon + size) / scattering, gravity) / weight_photon;
         const bool neutrino = i >= System::NEUTRINO && (i < System::MASSIVE || System::INSIDE_HORIZON);
         return (neutrino ? gravity : least + size) / weight;
@@ -213,10 +223,13 @@ static py::array_t<float> spherical_bessel(const Array<int> &orders, const Array
 
 // What Python needs to know about a content of the universe, as attributes of a submodule
 template <class Content>
-static void add_content(py::module_ &module, const char *name) {
+static void add_content(py::dict contents, py::module_ &module, const char *name) {
     using Full = typename Layout<Content>::Full;
     py::module_ content = module.def_submodule(name);
-    content.attr("NCOLUMNS") = (int) Content::NCOLUMNS;
+    contents[name] = content;
+    py::list columns;
+    for (int index = 0; index < Content::NCOLUMNS; index++) columns.append(column_info(Content::column(index)).name);
+    content.attr("COLUMNS") = columns;
     content.attr("STATE_SIZE") = Layout<Content>::SIZE;
     content.attr("NOUTPUTS") = (int) Content::NOUTPUTS;
     // position of the first multipole of each hierarchy in the state
@@ -240,11 +253,15 @@ static void add_content(py::module_ &module, const char *name) {
 
 PYBIND11_MODULE(cpu, module) {
     module.attr("NPHASES") = NPHASES;
+    module.attr("SCALAR_FIELD_STRIDE") = (int) scalar_field::STRIDE;
+    module.attr("SCALAR_FIELD_NINPUTS") = (int) scalar_field::NINPUTS;
     py::list nodes;
     for (int node = 0; node < rodas5p::NNODES; node++) nodes.append(rodas5p::stage_time(rodas5p::node_stage(node)));
     module.attr("STEP_NODES") = nodes;
-    add_content<Minimal>(module, "minimal");
-    add_content<Extended>(module, "extended");
+    py::dict contents;
+#define EBAX_ADD_CONTENT(CONTENT, SUFFIX) add_content<CONTENT>(contents, module, #SUFFIX);
+    EBAX_FOR_EACH_CONTENT(EBAX_ADD_CONTENT)
+    module.attr("CONTENTS") = contents;
     module.def("adapt_recombination", &adapt_recombination, "Choose the steps of the recombination history with error control.");
     module.def("spherical_bessel", &spherical_bessel, "Spherical Bessel functions of increasing orders, of shape (number of orders, *shape of the argument).");
     module.def("handlers", &handlers, "Solvers to register with jax.ffi.register_ffi_target.");

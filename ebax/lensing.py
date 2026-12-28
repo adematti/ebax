@@ -2,7 +2,8 @@
 import jax.numpy as jnp
 import numpy as np
 
-from .background import LNA, interpolate, primordial_spectrum
+from .background import primordial_spectrum
+from .grid import LNA, interpolate
 from .interpolation import extrapolate
 
 
@@ -51,11 +52,13 @@ def limber_potential(params, background, perturbations, wavenumbers, distance, e
     fraction, weights = 0.5 * (1. + nodes), 0.5 * weights
     distances = fraction * distance
     lna = interpolate(background.tau[-1] - distances, background.tau, LNA)
-    k = (ell[:, None] + 0.5) / distances
+    radii, lens = background.radius(distances), background.radius(distance - distances)
+    generalized = (ell[:, None] + 0.5) / radii
+    k = jnp.sqrt(generalized**2 - background.curvature)
     values = perturbations.at(lna, 'weyl', 'weyl')['weyl']
-    potential = wavenumbers(k, values)
+    potential = wavenumbers(background.to_grid(k), values)
     potential = jnp.where(k > wavenumbers.nodes[-1], extrapolate(k.T, wavenumbers.nodes, values * wavenumbers.nodes**2).T / k**2, potential)
-    integrand = distances * primordial_spectrum(params, k) * (potential * (1. - fraction) / distances)**2
+    integrand = radii * (generalized / k)**2 * primordial_spectrum(params, k) * (potential * lens / (background.radius(distance) * radii))**2
     if boost is not None: integrand = integrand * boost(k, jnp.exp(-lna) - 1.)
     return 8. * np.pi**2 / (ell + 0.5)**3 * distance * (integrand @ weights)
 

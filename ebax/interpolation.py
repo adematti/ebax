@@ -81,7 +81,7 @@ class PiecewiseChebyshev:
 
     def product(self, matrices, values):
         """Interpolate the columns of ``values``, of shape (number of nodes, number of functions), with matrices from :meth:`matrices`, in the precision of ``values``."""
-        result = jnp.zeros((max(rows.stop for rows, *_ in matrices), values.shape[1]), dtype=values.dtype)
+        result = jnp.zeros((max((rows.stop for rows, *_ in matrices), default=0), values.shape[1]), dtype=values.dtype)
         for rows, nodes, weights in matrices: result = result.at[rows].add(matmul(weights.astype(values.dtype), values[nodes]))
         return result
 

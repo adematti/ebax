@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import library
-from .background import LNA, SPACING, cumulative_integral, interpolate
+from .grid import LNA, SPACING, cumulative_integral, derivative, interpolate
 
 NPHASES = library.cpu.NPHASES
 BEFORE_REIONIZATION = np.searchsorted(LNA, -np.log1p(50.))
@@ -17,22 +17,25 @@ BEFORE_REIONIZATION = np.searchsorted(LNA, -np.log1p(50.))
 
 def coefficients(background, thermodynamics):
     """Columns listed in include/ebax/columns.h, on the grid of ln(a), and their derivatives."""
-    aH, opacity = background.aH, thermodynamics.opacity
-    cdm, baryon, photon, neutrino = (background.densities[name] for name in ['cdm', 'baryon', 'photon', 'neutrino'])
-    drag = 4. * photon / (3. * baryon) * opacity
-    columns = [1. / aH, 1. / aH**2, opacity / aH, 1. / (aH * background.tau), thermodynamics.sound_speed2 / aH,
-               cdm / aH**2, baryon / aH**2, photon / aH**2, neutrino / aH**2, baryon / aH, photon / aH, neutrino / aH, drag / aH, photon + neutrino, drag]
-    if background.content == 'extended':
+    aH, opacity, densities = background.aH, thermodynamics.opacity, background.densities
+    solver, curvature = library.CONTENTS[background.solver], background.curvature
+    drag = 4. * densities['photon'] / (3. * densities['baryon']) * opacity
+    columns = {'INVERSE_RATE': 1. / aH, 'INVERSE_RATE2': 1. / aH**2, 'SCATTERING': opacity / aH, 'INVERSE_TAU': 1. / (aH * background.tau),
+               'SOUND_SPEED2': thermodynamics.sound_speed2 / aH, 'DRAG': drag / aH, 'DRAG_CONFORMAL': drag, 'RADIATION': densities['photon'] + densities['neutrino']}
+    columns |= {f'DENSITY_{name.upper()}': densities[name] / aH**2 for name in ['cdm', 'baryon', 'photon', 'neutrino']}
+    columns |= {f'FLUX_{name.upper()}': densities[name] / aH for name in ['baryon', 'photon', 'neutrino']}
+    columns |= {'INERTIA': background.inertia - curvature, 'INERTIA_DARK': background.inertia_dark, 'INERTIA_RATIO': background.inertia_dark / background.inertia}
+    columns |= {'CURVATURE_SQUARE': curvature * jnp.ones_like(aH), 'CURVATURE_DENSITY': curvature / aH**2, 'CURVATURE_STREAMING': curvature / aH}
+    if background.massive_neutrinos is not None:
         massive = background.massive_neutrinos
-        enthalpy = massive.density + massive.pressure
-        inertia = cdm + baryon + 4. / 3. * (photon + neutrino) + massive.density_massless * enthalpy
-        inertia_dark = background.densities['dark_energy'] * (1. + background.equation_of_state)
-        columns += [massive.density_massless / aH**2, massive.density_massless / aH, enthalpy / 2., inertia, inertia_dark, inertia_dark / inertia]
-        velocities = [node / jnp.sqrt(node**2 + massive.mass**2) for node in library.CONTENTS['extended'].MOMENTUM_NODES]
-        columns += [velocity / aH for velocity in velocities] + velocities + [1. / velocity for velocity in velocities]
-    values = jnp.stack(columns, axis=1)
-    slopes = jnp.concatenate([values[1:2] - values[0:1], 0.5 * (values[2:] - values[:-2]), values[-1:] - values[-2:-1]]) / SPACING
-    return values, slopes
+        columns |= {'DENSITY_MASSIVE': massive.density_massless / aH**2, 'FLUX_MASSIVE': massive.density_massless / aH}
+        for index, (suffix, node) in enumerate(zip(['', '_2', '_3'], solver.MOMENTUM_NODES)):
+            velocity, survival = node / jnp.sqrt(node**2 + massive.mass**2), background.columns.get(f'SURVIVAL{suffix}', 1.)
+            columns |= {f'STREAMING_SPEED{suffix}': velocity / aH, f'SPEED{suffix}': survival * velocity, f'INVERSE_SPEED{suffix}': survival / velocity,
+                        f'CURVATURE_STREAMING_{index + 1}': curvature * velocity / aH}
+    columns |= background.columns
+    values = jnp.stack([columns[name] for name in solver.COLUMNS], axis=1)
+    return values, derivative(values)
 
 
 @dataclass(frozen=True)
@@ -72,62 +75,84 @@ class PhaseSwitches:
 
 
 def initial_conditions(k, background, thermodynamics):
-    """Start of the integration and adiabatic initial state (Ma & Bertschinger 1995), for a unit curvature perturbation."""
+    """Start of the integration and adiabatic initial state (Ma & Bertschinger 1995, with the terms of curvature), for a unit curvature perturbation."""
     # well before the modes enter the horizon and while photons and baryons are tightly coupled
     early = slice(BEFORE_REIONIZATION)
     lna = jnp.minimum(interpolate(0.05 / k, background.tau, LNA), interpolate(0.0015, background.aH[early] / thermodynamics.opacity[early], LNA[early]))
     lna = jax.lax.stop_gradient(lna)
-    content = library.CONTENTS[background.content]
+    solver = library.CONTENTS[background.solver]
     photon, neutrino = background.densities['photon'][0], background.densities['neutrino'][0]
     if background.massive_neutrinos is not None: neutrino = neutrino + background.densities['massive_neutrino'][0]
     fraction = neutrino / (photon + neutrino)
     ktau = k * interpolate(lna, LNA, background.tau)
-    density, velocity = -ktau**2 / 3., -ktau**3 / 36.
-    state = {0: 1. - ktau**2 * (5. + 4. * fraction) / (12. * (15. + 4. * fraction)), 1: 0.75 * density, 2: 0.75 * density, 3: velocity,
-             content.PHOTON: density, content.PHOTON + 1: 4. / 3. * velocity}
-    for first in content.NEUTRINOS:  # massless ones, and each momentum of massive ones, which are relativistic at that time
-        state |= {first: density, first + 1: 4. / 3. * velocity * (23. + 4. * fraction) / (15. + 4. * fraction), first + 2: 4. * ktau**2 / (45. + 12. * fraction)}
-    return lna, jnp.stack([state.get(index, jnp.zeros_like(k)) for index in range(content.STATE_SIZE)], axis=-1)
+    flatness = 1. - 3. * background.curvature / k**2
+    density, velocity = -flatness * ktau**2 / 3., -flatness * ktau**3 / 36.
+    state = {0: 1. - ktau**2 * (15. * flatness - 10. + 4. * flatness * fraction) / (12. * (15. + 4. * fraction)), 1: 0.75 * density, 2: 0.75 * density, 3: velocity,
+             solver.PHOTON: density, solver.PHOTON + 1: 4. / 3. * velocity}
+    for first in solver.NEUTRINOS:  # massless ones, and each momentum of massive ones, which are relativistic at that time
+        state |= {first: density, first + 1: 4. / 3. * velocity * (23. + 4. * fraction) / (15. + 4. * fraction), first + 2: 4. * flatness * ktau**2 / (45. + 12. * fraction)}
+    return lna, jnp.stack([state.get(index, jnp.zeros_like(k)) for index in range(solver.STATE_SIZE)], axis=-1)
+
+
+def merge_steps(edges):
+    """Edges of steps from 0 to 1 that are, at any time, as short as the shortest ones in ``edges``, a list of such edges."""
+    if len(edges) == 1: return edges[0]
+    points = np.unique(np.concatenate(edges))
+    middles = (points[1:] + points[:-1]) / 2.
+    density = np.max([1. / np.diff(item)[np.searchsorted(item, middles) - 1] for item in edges], axis=0)
+    count = np.concatenate([[0.], np.cumsum(density * np.diff(points))])
+    return np.interp(np.linspace(0., count[-1], int(np.ceil(count[-1] - 1e-6)) + 1), count, points)
 
 
 class StepGrid:
-    """Steps of each wavenumber, chosen with error control for a fiducial cosmology and used for others.
+    """Steps of each wavenumber, chosen with error control for a fiducial cosmology, and possibly variations around it, and used for others.
 
     They are stored as fractions of the phase they belong to. The sequence of phases of each wavenumber is the one of the fiducial cosmology:
     when a switch moves past another one in a different cosmology, the phase between them is kept with a length ``MIN_LENGTH`` in ln(a).
+
+    variations : pairs of background and thermodynamics of other cosmologies: steps are short enough for them too.
+    interpolated : whether wavenumbers are the nodes of an interpolation, see :meth:`Background.from_grid`.
     """
     MIN_LENGTH = 0.02
     SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
     MAX_STEP = 0.4  # in ln(a), after tight coupling, for the interpolation between steps
 
-    def __init__(self, k, background, thermodynamics, tolerance=1e-3, switches=PhaseSwitches()):
-        self.k, self.switches = np.asarray(k, dtype='f8'), switches
-        loose, short, streaming = (np.asarray(time) for time in switches.times(self.k, background, thermodynamics))
-        start, initial = initial_conditions(self.k, background, thermodynamics)
+    def __init__(self, k, background, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False):
+        self.nodes, self.interpolated, self.switches = np.asarray(k, dtype='f8'), interpolated, switches
+        k = np.asarray(self.wavenumbers(background))
+        loose, short, streaming = (np.asarray(time) for time in switches.times(k, background, thermodynamics))
+        start = initial_conditions(k, background, thermodynamics)[0]
         massive = background.massive_neutrinos is not None
         streaming = np.where(streaming < -self.SKIPPED_LENGTH, streaming, 0.)
         loose = np.minimum(loose, streaming)
         self.shortened = short < np.minimum(streaming, -np.log1p(switches.short_redshift))
-        relativistic, small_scale = -np.log1p(switches.relativistic), self.k > switches.small_scale
+        relativistic, small_scale = -np.log1p(switches.relativistic), k > switches.small_scale
         tight_early = self.shortened & (short < loose - self.SKIPPED_LENGTH)
         tight_end = np.where(tight_early, short, loose)
         # Whether each phase of include/ebax/integrate.h is used. There is some margin for the start, which depends on the cosmology.
-        first = np.asarray(start) < relativistic - 1. if massive else np.ones(len(self.k), dtype=bool)
+        first = np.asarray(start) < relativistic - 1. if massive else np.ones(len(k), dtype=bool)
         second = ~first | (relativistic < tight_end - self.SKIPPED_LENGTH) if massive else ~first
         self.active = np.stack([first, second, tight_early, ~self.shortened | (loose < short - self.SKIPPED_LENGTH), self.shortened & (np.maximum(loose, short) < streaming),
                                 (streaming < 0.) & ~(massive & small_scale), (streaming < 0.) & massive & small_scale], axis=1)
-        bounds = np.asarray(self.phase_bounds(start, background, thermodynamics))
-        step_ends, self.phase_ends = library.CONTENTS[background.content].adapt_perturbations(self.k, *(np.asarray(array) for array in coefficients(background, thermodynamics)),
-                                                                                                  LNA[0], SPACING, np.asarray(start), np.asarray(initial), bounds,
-                                                                                                  np.broadcast_to(np.asarray(tolerance, dtype='f8'), self.k.shape),
-                                                                                                  self.MAX_STEP)
-        steps = np.arange(step_ends.shape[1])
-        self.phase = np.sum(steps[None, :, None] >= self.phase_ends[:, None, :], axis=-1)  # of each step, NPHASES after the last one
-        begins = np.concatenate([np.asarray(start)[:, None], bounds], axis=1)
-        inside = self.phase < NPHASES
-        rows, phase = np.nonzero(inside)[0], self.phase[inside]
-        self.fractions = np.ones(step_ends.shape)
-        self.fractions[inside] = (step_ends[inside] - begins[rows, phase]) / (bounds[rows, phase] - begins[rows, phase])
+        edges = [[[] for phase in range(NPHASES)] for wavenumber in k]  # for each wavenumber and phase, those of each cosmology
+        for cosmology in [(background, thermodynamics), *variations]:
+            wavenumbers = self.wavenumbers(cosmology[0])
+            start, initial = (np.asarray(array) for array in initial_conditions(wavenumbers, *cosmology))
+            bounds = np.asarray(self.phase_bounds(start, *cosmology))
+            step_ends, phase_ends = library.CONTENTS[background.solver].adapt_perturbations(np.asarray(wavenumbers), *(np.asarray(array) for array in coefficients(*cosmology)),
+                                                                                             LNA[0], SPACING, start, initial, bounds,
+                                                                                             np.broadcast_to(np.asarray(tolerance, dtype='f8'), k.shape), self.MAX_STEP)
+            begins, first_steps = np.column_stack([start, bounds]), np.column_stack([np.zeros(len(k), dtype=int), phase_ends])
+            for row, phase in np.argwhere(self.active):
+                begin, steps = begins[row, phase], step_ends[row, first_steps[row, phase]:first_steps[row, phase + 1]]
+                edges[row][phase].append(np.concatenate([[0.], (steps - begin) / (bounds[row, phase] - begin)]))
+        edges = [[merge_steps(items) if items else np.zeros(1) for items in row] for row in edges]
+        self.phase_ends = np.cumsum([[len(items) - 1 for items in row] for row in edges], axis=1)
+        self.fractions = np.ones((len(k), self.phase_ends.max()))
+        for fractions, row in zip(self.fractions, edges): fractions[:sum(len(items) - 1 for items in row)] = np.concatenate([items[1:] for items in row])
+        self.phase = np.sum(np.arange(self.fractions.shape[1])[None, :, None] >= self.phase_ends[:, None, :], axis=-1)  # of each step, NPHASES after the last one
+
+    def wavenumbers(self, background): return background.from_grid(self.nodes) if self.interpolated else self.nodes
 
     @property
     def nsteps(self):
@@ -136,12 +161,12 @@ class StepGrid:
 
     def phase_bounds(self, start, background, thermodynamics):
         """ln(a) at the end of each phase, of shape (number of wavenumbers, NPHASES). Inactive phases end where the previous one does."""
-        loose, short, streaming = self.switches.times(self.k, background, thermodynamics)
+        loose, short, streaming = self.switches.times(self.wavenumbers(background), background, thermodynamics)
         tight_end = jnp.where(self.active[:, 2], short, loose)
         ends = [jnp.where(self.active[:, 1], -np.log1p(self.switches.relativistic), tight_end), tight_end, loose, jnp.where(self.shortened, short, streaming), streaming,
-                jnp.zeros(len(self.k)), jnp.zeros(len(self.k))]
+                jnp.zeros(len(self.nodes)), jnp.zeros(len(self.nodes))]
         last = NPHASES - 1 - np.argmax(self.active[:, ::-1], axis=1)
-        limit = jnp.zeros(len(self.k))
+        limit = jnp.zeros(len(self.nodes))
         for phase in range(NPHASES - 1, -1, -1):
             ends[phase] = jnp.where(phase >= last, 0., jnp.minimum(ends[phase], limit - self.MIN_LENGTH))
             limit = jnp.where(self.active[:, phase], ends[phase], limit)
@@ -151,8 +176,8 @@ class StepGrid:
     def step_ends(self, start, background, thermodynamics):
         """ln(a) at the end of each step, 0 after the last one. They are constant for the gradients."""
         bounds = jax.lax.stop_gradient(self.phase_bounds(start, background, thermodynamics))
-        edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.k), 1))], axis=1)
-        rows = np.arange(len(self.k))[:, None]
+        edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.nodes), 1))], axis=1)
+        rows = np.arange(len(self.nodes))[:, None]
         begin, end = edges[rows, self.phase], edges[rows, self.phase + 1]
         return begin + self.fractions * (end - begin)
 
@@ -176,9 +201,10 @@ class Perturbations:
     def compute(cls, background, thermodynamics, grid, precision='standard'):
         """precision : 'standard' for single precision, except for tight coupling, or 'double'."""
         values, slopes = (array.astype(library.PRECISIONS[precision]) for array in coefficients(background, thermodynamics))
-        start, initial = initial_conditions(grid.k, background, thermodynamics)
+        k = jnp.asarray(grid.wavenumbers(background))
+        start, initial = initial_conditions(k, background, thermodynamics)
         step_ends = grid.step_ends(start, background, thermodynamics)
-        output = library.perturbations(background.content, precision, jnp.asarray(grid.k), values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
+        output = library.perturbations(background.solver, precision, k, values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output)
 
     def at(self, lna, first=NAMES[0], last=NAMES[-1]):

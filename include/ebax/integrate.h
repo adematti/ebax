@@ -9,7 +9,10 @@ namespace ebax {
 // Tight coupling: 0, with relativistic massive neutrinos, 1, and 2 well inside the horizon. Photon hierarchies: 3, and 4 well inside the horizon.
 // Radiation streaming: 5, and 6 for the smallest scales, much smaller than what massive neutrinos travel.
 constexpr int NPHASES = 7;
-constexpr int DOUBLE_IN_TIGHT_COUPLING = 3;  // phases in double precision, see Mode
+
+// Phases in double precision, as bits, when the others are in single precision: tight coupling, and for the scalar field of Horndeski gravity, the last ones, where it matters
+template <class Content>
+constexpr int PHASES_IN_DOUBLE = Content::has(HORNDESKI) ? 0b1100011 : 0b11;
 
 // Set of variables of each phase
 template <typename Real, class Content, int PHASE> struct Phase;
@@ -38,6 +41,7 @@ struct Layout {
         if (variable < System::POLARIZATION) return Full::PHOTON + variable - System::PHOTON;
         if (variable < System::NEUTRINO) return Full::POLARIZATION + variable - System::POLARIZATION;
         if (variable < System::MASSIVE) return Full::NEUTRINO + variable - System::NEUTRINO;
+        if (variable >= System::DARK_NEUTRINO) return Full::DARK_NEUTRINO + variable - System::DARK_NEUTRINO;
         const int bin_size = System::RELATIVISTIC ? 1 : System::BIN_SIZE;
         return Full::momentum((variable - System::MASSIVE) / bin_size) + (variable - System::MASSIVE) % bin_size;
     }
@@ -56,7 +60,7 @@ HOSTDEVICE void store_state(const Real *y, double *full) {
     for (int i = 0; i < System::SIZE; i++) full[Layout<typename System::Content>::template position<System>(i)] = y[i];
 }
 
-// At the end of a phase, the multipoles of massive neutrinos that it did not follow are those of massless ones if they are relativistic, and 0 otherwise.
+// At the end of a phase, the multipoles of massive neutrinos that it did not follow are those of massless ones if they are relativistic, and 0 otherwise. Those of dark radiation are 0.
 template <class System, typename Real>
 HOSTDEVICE void set_other_multipoles(const Real *y, double *full) {
     using Full = typename Layout<typename System::Content>::Full;
@@ -65,6 +69,8 @@ HOSTDEVICE void set_other_multipoles(const Real *y, double *full) {
         UNROLL
         for (int l = System::BIN_SIZE; l <= LONG; l++) full[Full::momentum(bin) + l] = System::RELATIVISTIC ? (double) y[System::NEUTRINO + l] : 0.;
     }
+    UNROLL
+    for (int l = System::LDARK + 1; l <= Full::LDARK; l++) full[Full::DARK_NEUTRINO + l] = 0.;
 }
 
 // Its transpose. The derivatives with respect to the values that these multipoles had before the phase are 0.
@@ -79,6 +85,8 @@ HOSTDEVICE void set_other_multipoles_adjoint(double *full_bar, Real *y_bar) {
             full_bar[Full::momentum(bin) + l] = 0.;
         }
     }
+    UNROLL
+    for (int l = System::LDARK + 1; l <= Full::LDARK; l++) full_bar[Full::DARK_NEUTRINO + l] = 0.;
 }
 
 // Work arrays of a step. The state at each stage is only kept for the adjoint.

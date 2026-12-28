@@ -3,11 +3,13 @@
 An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers. It is meant to run chains with a few ms per cosmology on a
 GPU, and to be easy to extend.
 
-**Status (2026-12-27).** From cosmological parameters to the linear matter power spectrum and to the spectra of the CMB, for a flat universe, with two contents:
+**Status (2026-12-28).** From cosmological parameters to the linear matter power spectrum and to the spectra of the CMB. The two main contents of the universe are:
 
 - `minimal`: massless neutrinos and a cosmological constant. P(k) at z = 0 is within 0.1% of CLASS up to 10 /Mpc.
 - `extended`: massive neutrinos and dark energy with w = w0 + wa (1 - a), which may cross -1. P(k) is within 0.11% of CLASS without its fluid approximation
   for neutrinos, for 0 < z < 2, up to 3 x 0.2 eV.
+
+Others add curvature, theories of gravity, interactions, decays or early dark energy, see [Models](#models).
 
 The lensed spectra of the CMB are within 3e-4 of CLASS for TT and EE up to l = 7000, and 1e-4 for TE (mean difference in wide ranges of l), and the spectrum of the
 lensing potential is within 0.1% for 30 < L < 9500. Such differences are those between CLASS and CAMB. Between l = 7000 and 9500, TT and EE are within 0.15% of CAMB. There,
@@ -33,7 +35,7 @@ The spectra of the CMB up to l = 9500, on the same GPU, with `extended` (2026-12
 A batch of 64 takes 7 GB with its gradient, and each function takes less than a minute to compile. Most of the time is that of the perturbations.
 
 The engine `ebax` of cosmoprimo gives access to P(k), to velocities, to the sound horizon and to the spectra of the CMB, with the non-linear corrections of HMcode-2020.
-Not there yet: curvature, tensor modes, and the correlation of the lensing potential with temperature and polarization.
+Not there yet: tensor modes, and the correlation of the lensing potential with temperature and polarization.
 
 ## Use
 
@@ -61,17 +63,62 @@ spectra = model.cmb(model({'h': 0.67}))
 spectra['lensed']['tt'], spectra['unlensed']['pp']  # C_l for l = 2, 3, ..., without units: 'tt', 'ee', 'te', and 'bb' or the lensing potential 'pp'
 ```
 
-Parameters that are not given take the values of `ebax.background.DEFAULT_PARAMETERS[content]`. The helium fraction `YHe` is one of them:
+Parameters that are not given take the values of `ebax.background.CONTENTS[content].parameters`. The helium fraction `YHe` is one of them:
 `ebax.thermodynamics.helium_fraction(omega_b, N_eff)` gives its value from nucleosynthesis.
 
 `solution.contrasts(z)` gives the density contrasts and velocities of each species, and `solution.thermodynamics.acoustic_scales(solution.background)`
 the redshifts at which baryons and photons decouple, with the sound horizon at these times.
 
+## Models
+
+Each content has its parameters, in addition to those of `extended`: `Model(content='early_dark_energy')({'f_ede': 0.1})`. The last column is the largest difference with the reference code for the
+effect of the model on P(k), up to 3 /Mpc, then on the temperature of the CMB, up to l = 2500.
+
+| `content` | Parameters | Model | Reference |
+|---|---|---|---|
+| `minimal`, `extended` | `m_e` | mass of the electron before z = 50, relative to today | CLASS with HyRec: 4e-4, 6e-4 |
+| `extended` | `N_ncdm` < 0 | negative neutrino mass, for the same `N_eff` (Elbers et al. 2024) | their code: 2e-3, 2e-3 (1.4e-4 in P(k) without its fluid approximation) |
+| `extended` | `dark_energy=function` of `Model` | any density of dark energy, which may cross 0 | CAMB, w in bins: 1e-3, 9e-4 |
+| `curved` | `omega_k` | curvature | CLASS: 3e-4, 4e-3 (1e-3 for l > 10); CAMB up to l = 9500: 1e-3 |
+| `propto_omega` | `c_K`, `c_B`, `c_M` | Horndeski gravity, functions proportional to the fraction of dark energy | hi_class: 4e-4, 1e-3 |
+| `hill_valley` | `alpha_K`, `c_M`, `tau_M`, `a_t`, `braiding_ratio` | Horndeski gravity, no slip by default (Linder 2018) | hi_class: 6e-5, 6e-4 |
+| `mu_sigma` | `mu0`, `Sigma0` | strengths of gravity proportional to the fraction of dark energy | ISiTGR: 2e-5, 4e-4 |
+| `hu_sawicki` | `fR0`, `n_fR` | f(R) gravity, quasi-static | MGCAMB: 2e-3, 4e-5 |
+| `ndgp` | `omega_rc` | normal branch of DGP gravity, quasi-static | equation of the growth: 3e-4 |
+| `interacting` | `xi_ds`, `dark_exchange` | scattering of cold dark matter on dark energy, exchange of energy | dsCLASS: 1e-3, 2e-3 |
+| `decaying` | `decay_fraction`, `decay_rate`, `decay_rate_ncdm` | decays of cold dark matter and of massive neutrinos to dark radiation | CLASS, with 300 multipoles of dark radiation: 4e-4, 9e-4 |
+| `early_dark_energy` | `f_ede`, `log10_z_c`, `theta_i`, `n_ede` | scalar field in the potential (1 - cos theta)^n | AxiCLASS: 2e-4, 8e-4 |
+
+For k < 0.002 /Mpc, scattering depends on how dark energy is described: the largest difference is 0.4% at 0.001 /Mpc.
+
+Time in ms on an A100, in the same conditions as above (2026-12-28), for one cosmology, then for each cosmology of a batch of 64. On the GPU, spectra are within 6e-5 of those of the CPU, except P(k) with
+early dark energy, 2e-4, since steps are chosen on each device.
+
+| `content` | P(k) | with its gradient | lensed spectra of the CMB | with their gradient |
+|---|---|---|---|---|
+| `extended` | 21, 0.6 | 46, 2.4 | 22, 1.2 | 49, 4.1 |
+| `curved` | 23, 0.7 | 52, 2.8 | 25, 2.7 | 63, - |
+| `mu_sigma`, `hu_sawicki`, `ndgp` | 23, 0.7 | 51, 2.8 | 23 to 27, 1.3 | 55, 4.5 |
+| `interacting` | 25, 0.7 | 48, 2.6 | 23, 1.3 | 51, 4.3 |
+| `decaying` | 30, 1.6 | 64, 4.4 | 36, 2.4 | 69, 6.2 |
+| `early_dark_energy` | 56, 1.4 | 102, 4.7 | 57, 2.0 | 106, 6.9 |
+| `propto_omega` | 69, 1.9 | 149, 6.2 | 72, 2.8 | 156, 9.3 |
+| `hill_valley` | 201 | 440 | 64 | 139 |
+
+`hill_valley` takes up to 4300 steps for the largest wavenumbers, where its scalar field oscillates. The gradient of the spectra of the CMB takes 0.5 GB for each cosmology with `curved`, four times more than
+without curvature: batches of 64 need a GPU of 80 GB for them alone, and smaller ones are safer.
+
+A new model of gravity, or a new density of dark energy, is a function in Python, in `gravity.py` or given to `Model`. A new species also needs its equations in `synchronous.h` and the functions of time that
+they use in `columns.h`: options there select what each content has. The option `EBAX_CONTENTS` of CMake selects which contents are compiled.
+
 ## Layout
 
 | Path | Content |
 |---|---|
-| `ebax/background.py` | expansion, on a grid of ln(a) |
+| `ebax/background.py` | contents of the universe with their parameters, expansion |
+| `ebax/gravity.py` | theories of gravity |
+| `ebax/dark_sector.py`, `scalar_field.py` | interactions and decays; early dark energy |
+| `ebax/grid.py` | grid of ln(a), operations on it, quadrature over the momentum of neutrinos |
 | `ebax/thermodynamics.py` | recombination, reionization, opacity, baryon sound speed, drag epoch |
 | `ebax/perturbations.py` | coefficients of the equations, phases of the integration, initial conditions, choice of the steps |
 | `ebax/harmonic.py` | spectra of the CMB: visibility, sources, integrals over the line of sight and the wavenumber |
@@ -84,9 +131,10 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 | `include/ebax/linear.h`, `solver.h` | generated from the list of terms: products with the matrix of the equations, its transpose and its derivatives; linear solve |
 | `include/ebax/table.h` | interpolation of the functions of time |
 | `include/ebax/integrate.h`, `adjoint.h` | phases of the integration and time stepping, and the gradient of the integration |
+| `include/ebax/scalar_field.h` | early dark energy: potential for the requested fraction and redshift, evolution of the field and its gradient |
 | `include/ebax/recombination.h` | RECFAST 1.5.2 equations with corrections fitted to CosmoRec, their integration and its gradient |
 | `include/ebax/rodas5p.h`, `dual.h` | integration method, automatic derivatives |
-| `include/ebax/calls.h` | arrays exchanged with JAX |
+| `include/ebax/calls*.h` | arrays exchanged with JAX |
 | `cpu/`, `cuda/` | loops over threads and Python modules; both compile the headers above. Bessel functions, on the CPU, in `cpu/src/bessel.h` |
 | `tools/` | computes the constants of neutrinos and photons in `columns.h` |
 
@@ -103,10 +151,16 @@ the redshifts at which baryons and photons decouple, with the sound horizon at t
 - Photons have 12 multipoles for temperature and 10 for polarization, also with an absorbing end. With the usual cut, the reflection at the last multipole changes the
   spectrum of the polarization of the CMB before lensing by 4% at l = 6500, and by 0.2% after lensing.
 - Dark energy follows the parameterized post-Friedmann prescription, as in CLASS with `use_ppf`.
-- The steps are chosen once with error control, for a fiducial cosmology, and stored as fractions of each phase. The tolerance is 150 times smaller when
+- In a curved universe, transfer functions are those of a flat one with a rescaled distance and wavenumber, chosen to match the frequency of the exact radial functions at the distance of the CMB.
+  Multipoles are divided by factors that remove all square roots from the hierarchies.
+- The scalar field of Horndeski gravity follows its full equation, with implicit steps that do not resolve its fast oscillations when they do not matter. The strengths of gravity of the other theories are applied to
+  the comoving density contrast, in the synchronous gauge, such that energy and momentum are conserved.
+- The steps are chosen once with error control, for a fiducial cosmology and, when they depend a lot on the parameters, for variations around it: at each time, the shortest step is kept. They are stored as fractions of
+  each phase. The tolerance is 150 times smaller when
   the wavenumber enters the horizon, where almost all the error on P(k) is made. This error is 1e-4 at the fiducial cosmology with the default tolerance, and
-  up to 3e-4 for others in a wide prior.
-- Single precision is enough, except in tight coupling, recombination and lensing, which run in double precision. The exponentials, logarithms and
+  up to 3e-4 for others in a wide prior. It is larger for two models: up to 1e-3 beyond 1 /Mpc for f(R) with `fR0` = 1e-4 (6e-4 for 1e-5), and 1.5e-3 at 10 /Mpc for early dark energy
+  (3e-4 up to 3 /Mpc). For lensed spectra of the CMB it is at most 5e-4, except for the polarization below l = 30, where it is very small: up to 4e-3 near l = 14.
+- Single precision is enough, except in tight coupling, recombination and lensing, and for the scalar field of Horndeski gravity once radiation is dropped, which run in double precision. The exponentials, logarithms and
   square roots of recombination are in single precision, which is several times faster on a GPU. Matrix products ask for it explicitly: on some GPUs, the default of JAX has
   only 10 bits of precision (TF32), which adds 0.1 to 0.6% of noise to the polarization beyond l = 5000.
 - The heating of baryons by reionization is neglected.
@@ -131,7 +185,8 @@ cmake --build $SCRATCH/ebax_build -j 2
 export PYTHONPATH=$PWD:$SCRATCH/ebax_build:$PYTHONPATH
 ```
 
-`-DEBAX_BUILD_CUDA=OFF` builds the CPU backend alone.
+`-DEBAX_BUILD_CUDA=OFF` builds the CPU backend alone. `-DEBAX_CONTENTS="Minimal;Extended"` compiles only some of the contents: there are four files for each, which take
+1 to 6 minutes, and up to 4 GB of memory for the CPU backend. On a login node of NERSC, whose memory is limited to 32 GB for each user, more than 4 jobs can fail.
 
 ## Credits
 

@@ -1,24 +1,61 @@
-"""Expansion of the universe, without curvature. Two contents are possible:
-
-- 'minimal': cdm, baryons, photons, massless neutrinos and a cosmological constant;
-- 'extended': the same with massive neutrinos, and dark energy of equation of state w0_fld + wa_fld (1 - a).
-"""
-from dataclasses import dataclass
+"""Expansion of the universe, and the contents that it can have, see :data:`CONTENTS`."""
+from dataclasses import dataclass, field
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import constants
+from . import constants, dark_sector, gravity, library, scalar_field
+from .grid import LNA, MOMENTUM_NODES, MOMENTUM_WEIGHTS, cumulative_integral, curved_radius
 
-#: Uniform grid of ln(a) on which the functions of time are tabulated.
-LNA = np.linspace(np.log(1e-9), 0., 24000)
-SPACING = float(LNA[-1] - LNA[0]) / (len(LNA) - 1)
 
-#: Parameters of each content. N_eff includes massive neutrinos: N_ncdm species of mass m_ncdm (eV), and temperature T_ncdm_over_cmb relative to photons.
-DEFAULT_PARAMETERS = {'minimal': {'h': 0.6736, 'omega_b': 0.02237, 'omega_cdm': 0.12, 'N_eff': 3.044, 'T_cmb': 2.7255, 'YHe': 0.2454, 'tau_reio': 0.0544,
-                                  'A_s': 2.1e-9, 'n_s': 0.9649, 'alpha_s': 0., 'beta_s': 0., 'k_pivot': 0.05}}
-DEFAULT_PARAMETERS['extended'] = DEFAULT_PARAMETERS['minimal'] | {'m_ncdm': 0.06, 'N_ncdm': 1., 'T_ncdm_over_cmb': 0.71611, 'w0_fld': -1., 'wa_fld': 0.}
+def linear_equation_of_state(params, lna):
+    """Density of dark energy of equation of state w0_fld + wa_fld (1 - a), relative to today."""
+    w0, wa = params['w0_fld'], params['wa_fld']
+    return jnp.exp(-3. * (1. + w0 + wa) * lna - 3. * wa * (1. - jnp.exp(lna)))
+
+
+@dataclass(frozen=True)
+class Content:
+    """What the universe contains: name of the compiled solver of the perturbations, see the end of include/ebax/columns.h, and default values of the parameters.
+
+    columns : for theories that only change the perturbations, function of the parameters and the background that returns columns of include/ebax/columns.h, and diagnostics.
+    variations : cosmologies for which the time steps are also chosen, as parameters that differ from the fiducial ones, when these steps depend a lot on the parameters.
+    """
+    solver: str
+    parameters: dict
+    columns: callable = None
+    variations: tuple = ()
+
+
+# N_eff includes massive neutrinos: N_ncdm species of mass m_ncdm (eV), and temperature T_ncdm_over_cmb relative to photons. A negative number of species, with the same N_eff, is the same
+# as a negative mass (Elbers et al. 2024, arXiv:2407.10965). m_e is the mass of the electron before z = 50, relative to its usual value.
+_MINIMAL = {'h': 0.6736, 'omega_b': 0.02237, 'omega_cdm': 0.12, 'N_eff': 3.044, 'T_cmb': 2.7255, 'YHe': 0.2454, 'tau_reio': 0.0544, 'A_s': 2.1e-9, 'n_s': 0.9649, 'alpha_s': 0.,
+            'beta_s': 0., 'k_pivot': 0.05, 'm_e': 1.}
+_EXTENDED = _MINIMAL | {'m_ncdm': 0.06, 'N_ncdm': 1., 'T_ncdm_over_cmb': 0.71611, 'w0_fld': -1., 'wa_fld': 0.}
+
+#: Possible contents of the universe, with the additional parameters of each.
+CONTENTS = {
+    # cdm, baryons, photons, massless neutrinos and a cosmological constant
+    'minimal': Content('minimal', _MINIMAL),
+    # with massive neutrinos, and dark energy of any density: by default, that of the equation of state w0_fld + wa_fld (1 - a). All the following have them too.
+    'extended': Content('extended', _EXTENDED),
+    # curvature: omega_k = Omega_k h^2
+    'curved': Content('curved', _EXTENDED | {'omega_k': 0.}),
+    # theories of gravity, see gravity.py
+    'propto_omega': Content('horndeski', _EXTENDED | {'c_K': 1., 'c_B': 0., 'c_M': 0.}, gravity.propto_omega, ({'c_B': 0.3}, {'c_B': 1., 'c_M': 0.5})),
+    'hill_valley': Content('horndeski', _EXTENDED | {'alpha_K': 1., 'c_M': 0., 'tau_M': 1., 'a_t': 0.5, 'braiding_ratio': 2.}, gravity.hill_valley, ({'c_M': -0.05}, {'c_M': -0.05, 'alpha_K': 0.01})),
+    'mu_sigma': Content('modified', _EXTENDED | {'mu0': 0., 'Sigma0': 0.}, gravity.mu_sigma),
+    'hu_sawicki': Content('modified', _EXTENDED | {'fR0': 1e-6, 'n_fR': 1.}, gravity.hu_sawicki, ({'fR0': 1e-4}, {'fR0': 1e-5}, {'fR0': 1e-7})),
+    'ndgp': Content('modified', _EXTENDED | {'omega_rc': 0.1}, gravity.ndgp),
+    # interaction of cold dark matter with dark energy, and decays, see dark_sector.py
+    'interacting': Content('interacting', _EXTENDED | {'xi_ds': 0., 'dark_exchange': 0.}, dark_sector.interaction),
+    'decaying': Content('decaying', _EXTENDED | {'decay_fraction': 0., 'decay_rate': 0., 'decay_rate_ncdm': 0.}, variations=({'decay_fraction': 0.1, 'decay_rate': 1000.},)),
+    # early dark energy, see scalar_field.py
+    'early_dark_energy': Content('oscillating', _EXTENDED | {'f_ede': 0.05, 'log10_z_c': 3.55, 'theta_i': 2.8, 'n_ede': 3.},
+                                 variations=({'log10_z_c': 3.}, {'log10_z_c': 4.}, {'f_ede': 0.2}, {'theta_i': 1.})),
+}
 
 
 def primordial_spectrum(params, k):
@@ -27,92 +64,119 @@ def primordial_spectrum(params, k):
     return params['A_s'] * jnp.exp((params['n_s'] - 1. + params['alpha_s'] / 2. * lnk + params['beta_s'] / 6. * lnk**2) * lnk)
 
 
-def cumulative_integral(values):
-    """Integral of ``values`` over ln(a) from the start of the grid, with the trapezoidal rule."""
-    return jnp.concatenate([jnp.zeros(1), jnp.cumsum(0.5 * (values[1:] + values[:-1]) * SPACING)])
-
-
-def interpolate(x, nodes, values):
-    """Linear interpolation, like ``jnp.interp`` for increasing nodes, with a search that compiles to a single operation on a GPU."""
-    nodes, values = jnp.asarray(nodes), jnp.asarray(values)  # NumPy arrays cannot be indexed by traced integers
-    index = jnp.clip(jnp.searchsorted(nodes, x, side='right', method='scan_unrolled'), 1, len(nodes) - 1)
-    fraction = jnp.clip((x - nodes[index - 1]) / (nodes[index] - nodes[index - 1]), 0., 1.)
-    return values[index - 1] + fraction * (values[index] - values[index - 1])
-
-
-def momentum_quadrature(size):
-    """Gauss quadrature for averages over the momentum q of neutrinos, in units of their temperature, with the weight q^2 / (exp(q) + 1)."""
-    fine, weights = np.polynomial.legendre.leggauss(400)
-    fine, weights = 25. * (fine + 1.), 25. * weights
-    measure = weights * fine**2 / (np.exp(fine) + 1.)
-    # the nodes are the eigenvalues of the matrix of the recurrence between orthogonal polynomials
-    polynomials = [np.zeros_like(fine), np.ones_like(fine) / np.sqrt(measure.sum())]
-    diagonal, beside = [], [0.]
-    for _ in range(size):
-        diagonal.append(np.sum(measure * fine * polynomials[-1]**2))
-        following = (fine - diagonal[-1]) * polynomials[-1] - beside[-1] * polynomials[-2]
-        beside.append(np.sqrt(np.sum(measure * following**2)))
-        polynomials.append(following / beside[-1])
-    nodes, vectors = np.linalg.eigh(np.diag(diagonal) + np.diag(beside[1:-1], 1) + np.diag(beside[1:-1], -1))
-    return nodes, vectors[0]**2
-
-
-#: The density of massive neutrinos is accurate to 3e-6 at any mass.
-MOMENTUM_NODES, MOMENTUM_WEIGHTS = momentum_quadrature(16)
-
-
 @jax.tree_util.register_dataclass
 @dataclass
 class MassiveNeutrinos:
-    """Functions of ln(a) on the grid :data:`LNA`. Densities and pressures are relative to the density that neutrinos would have without mass."""
+    """Functions of ln(a) on the grid :data:`grid.LNA`. Densities and pressures are relative to the density that neutrinos would have without mass."""
+    average = MOMENTUM_WEIGHTS / np.sum(MOMENTUM_WEIGHTS * MOMENTUM_NODES)
+
     mass: jax.Array  # times a, in units of their temperature today
     density_massless: jax.Array  # 4 pi G a^2 rho without mass, in 1/Mpc^2
     density: jax.Array
     pressure: jax.Array
 
     @classmethod
-    def compute(cls, params, density_massless):
-        mass = params['m_ncdm'] * constants.electronvolt / (constants.boltzmann * params['T_ncdm_over_cmb'] * params['T_cmb']) * np.exp(LNA)
+    def compute(cls, mass, density_massless, survival=1.):
+        """survival : fraction that did not decay, for each momentum of ``grid.MOMENTUM_NODES``."""
         energy = jnp.sqrt(MOMENTUM_NODES[:, None]**2 + mass**2)
-        average = MOMENTUM_WEIGHTS / np.sum(MOMENTUM_WEIGHTS * MOMENTUM_NODES)
-        return cls(mass=mass, density_massless=density_massless, density=average @ energy, pressure=average * MOMENTUM_NODES**2 / 3. @ (1. / energy))
+        return cls(mass=mass, density_massless=density_massless, density=cls.average @ (survival * energy), pressure=cls.average * MOMENTUM_NODES**2 / 3. @ (survival / energy))
+
+    def replace_survival(self, survival):
+        return self.compute(self.mass, self.density_massless, survival=survival)
 
 
 @jax.tree_util.register_dataclass
 @dataclass
 class Background:
-    """Functions of ln(a) on the grid :data:`LNA`, in units of Mpc."""
+    """Functions of ln(a) on the grid :data:`grid.LNA`, in units of Mpc."""
     aH: jax.Array  # conformal Hubble rate, in 1/Mpc
     tau: jax.Array  # conformal time, in Mpc
     densities: dict  # 4 pi G a^2 rho of each species, in 1/Mpc^2
-    massive_neutrinos: MassiveNeutrinos = None  # for the content 'extended'
-    equation_of_state: jax.Array = None  # of dark energy, for the content 'extended'
+    inertia: jax.Array  # 4 pi G a^2 (rho + p) of everything but dark energy, in 1/Mpc^2
+    inertia_dark: jax.Array  # the same for dark energy
+    curvature: jax.Array  # K, in 1/Mpc^2
+    content: str = field(metadata={'static': True})
+    massive_neutrinos: MassiveNeutrinos = None  # None for the content 'minimal'
+    columns: dict = field(default_factory=dict)  # those of the perturbations that are specific to the content, see include/ebax/columns.h
+    diagnostics: dict = field(default_factory=dict)  # of the content: 'kinetic' and 'sound_speed2' for Horndeski gravity, positive for stable theories; 'mass' and 'scale' of the potential of early dark energy
 
     @property
-    def content(self):
-        return 'minimal' if self.massive_neutrinos is None else 'extended'
+    def solver(self):
+        """Name of the solver of the perturbations, in ``library.CONTENTS``."""
+        return CONTENTS[self.content].solver
+
+    @property
+    def curved(self):
+        """Whether the curvature is a parameter of the content."""
+        return 'omega_k' in CONTENTS[self.content].parameters
+
+    def radius(self, distance):
+        """Angular diameter distance at the comoving distance ``distance``, both in comoving Mpc."""
+        return curved_radius(distance, self.curvature) if self.curved else distance
+
+    # Wavenumbers are limited in a curved universe: k^2 > -K if it is open, and k^2 >= 8 K if it is closed. Perturbations that are interpolated are known on a fixed grid of
+    # sqrt(k^2 - limit), so that this limit can depend on the cosmology.
+    @property
+    def _limit(self): return jax.lax.stop_gradient(jnp.maximum(8. * self.curvature, -self.curvature))
+
+    def from_grid(self, nodes):
+        """Wavenumbers of the nodes of the interpolation. They are constant for the gradients."""
+        return jnp.sqrt(nodes**2 + self._limit) if self.curved else nodes
+
+    def to_grid(self, k, smallest=1e-6):
+        """Position of wavenumbers in the grid of the nodes: ``smallest`` if they do not exist in this universe."""
+        return jnp.sqrt(jnp.maximum(k**2 - self._limit, smallest**2)) if self.curved else k
 
     @classmethod
-    def compute(cls, params):
-        """params : those of :data:`DEFAULT_PARAMETERS`, for either content."""
+    def compute(cls, params, content, dark_energy=linear_equation_of_state):
+        """params : those of ``CONTENTS[content]``.
+
+        dark_energy : function of ``params`` and ln(a), which gives the density of dark energy relative to today, for contents where it is not constant.
+        """
         unit = 1.5 * (1e5 / constants.light)**2  # 4 pi G a^2 rho = unit * omega * a^2, for a density rho = omega * constants.critical_density
         scale_factor = np.exp(LNA)
         omega_photon = 4. * constants.stefan_boltzmann * params['T_cmb']**4 / constants.light**3 / constants.critical_density
-        omega_species = omega_photon * 7. / 8. * (4. / 11.)**(4. / 3.)  # of one massless neutrino in N_eff
-        species, massive_neutrinos, equation_of_state = params['N_eff'], None, None
+        species, density_species = params['N_eff'], unit * omega_photon * 7. / 8. * (4. / 11.)**(4. / 3.) / scale_factor**2  # of one massless neutrino in N_eff
+        massive_neutrinos, decays, columns, diagnostics = None, None, {}, {}
         if 'm_ncdm' in params:
             massive_species = params['N_ncdm'] * params['T_ncdm_over_cmb']**4 / (4. / 11.)**(4. / 3.)
             species = species - massive_species
-            massive_neutrinos = MassiveNeutrinos.compute(params, unit * omega_species * massive_species / scale_factor**2)
-        densities = {'cdm': unit * params['omega_cdm'] / scale_factor, 'baryon': unit * params['omega_b'] / scale_factor,
-                     'photon': unit * omega_photon / scale_factor**2, 'neutrino': unit * omega_species * species / scale_factor**2}
-        if massive_neutrinos is not None: densities['massive_neutrino'] = massive_neutrinos.density_massless * massive_neutrinos.density
-        dark_energy = (unit * params['h']**2 - sum(density[-1] for density in densities.values())) * scale_factor**2
-        if 'w0_fld' in params:
-            w0, wa = params['w0_fld'], params['wa_fld']
-            equation_of_state = w0 + wa * (1. - scale_factor)
-            dark_energy = dark_energy * jnp.exp(-3. * (1. + w0 + wa) * LNA - 3. * wa * (1. - scale_factor))
-        densities['dark_energy'] = dark_energy
-        aH = jnp.sqrt(2. / 3. * sum(densities.values()))
+            mass = params['m_ncdm'] * constants.electronvolt / (constants.boltzmann * params['T_ncdm_over_cmb'] * params['T_cmb']) * scale_factor
+            massive_neutrinos = MassiveNeutrinos.compute(mass, massive_species * density_species)
+        curvature = -2. / 3. * unit * params.get('omega_k', 0.)
+        densities = {'cdm': unit * params['omega_cdm'] / scale_factor, 'baryon': unit * params['omega_b'] / scale_factor, 'photon': unit * omega_photon / scale_factor**2,
+                     'neutrino': species * density_species}
+        # dark energy, relative to today
+        shape, slope = jnp.ones_like(LNA), jnp.zeros_like(LNA)
+        if content != 'minimal': shape, slope = jax.jvp(partial(dark_energy, params), (jnp.asarray(LNA),), (jnp.ones_like(LNA),))
+
+        def close(densities):
+            """Densities with dark energy, 4 pi G a^2 (rho + p) of dark energy, from the conservation of its energy, and the conformal Hubble rate."""
+            constant = (unit * params['h']**2 + 1.5 * curvature - sum(density[-1] for density in densities.values())) * scale_factor**2
+            densities = densities | {'dark_energy': constant * shape}
+            return densities, -constant * slope / 3., jnp.sqrt(2. / 3. * sum(densities.values()) - curvature)
+
+        if 'm_ncdm' in params: densities['massive_neutrino'] = massive_neutrinos.density_massless * massive_neutrinos.density
+        matter = densities
+        densities, inertia_dark, aH = close(matter)
+        if 'dark_exchange' in params:
+            densities['cdm'], densities['dark_energy'], inertia_dark = dark_sector.exchange(params, densities['cdm'], densities['dark_energy'], inertia_dark)
+            aH = jnp.sqrt(2. / 3. * sum(densities.values()) - curvature)
+        if 'decay_rate' in params:
+            # fixed point: decays depend on the age of the universe, hence on the expansion, that they change little
+            decays = dark_sector.Decays(params, matter['cdm'], density_species, massive_neutrinos)
+            for _ in range(decays.NITERATIONS):
+                cdm, dark_radiation, massive_neutrinos = decays.densities(aH)
+                densities, inertia_dark, aH = close(matter | {'cdm': cdm, 'massive_neutrino': massive_neutrinos.density_massless * massive_neutrinos.density,
+                                                              'dark_radiation': dark_radiation * density_species})
+            solver = library.CONTENTS['decaying']
+            columns = decays.columns(aH, dark_radiation, solver.MOMENTUM_NODES, solver.MOMENTUM_WEIGHTS)
+        inertia = densities['cdm'] + densities['baryon'] + 4. / 3. * sum(densities.get(name, 0.) for name in ['photon', 'neutrino', 'dark_radiation'])
+        if massive_neutrinos is not None: inertia = inertia + massive_neutrinos.density_massless * (massive_neutrinos.density + massive_neutrinos.pressure)
+        if 'f_ede' in params:
+            densities, inertia, inertia_dark, aH, columns, diagnostics = scalar_field.compute(params, densities, inertia, inertia_dark)
         # radiation domination before the start of the grid
-        return cls(aH=aH, tau=1. / aH[0] + cumulative_integral(1. / aH), densities=densities, massive_neutrinos=massive_neutrinos, equation_of_state=equation_of_state)
+        background = cls(aH=aH, tau=1. / aH[0] + cumulative_integral(1. / aH), densities=densities, inertia=inertia, inertia_dark=inertia_dark, curvature=curvature, content=content,
+                         massive_neutrinos=massive_neutrinos, columns=columns, diagnostics=diagnostics)
+        if CONTENTS[content].columns is not None: background.columns, background.diagnostics = CONTENTS[content].columns(params, background)
+        return background

@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import constants, library
-from .background import LNA, SPACING, cumulative_integral, interpolate
+from .grid import LNA, SPACING, cumulative_integral, interpolate
 
 #: Helium recombines for the first time (He++ to He+) before this redshift, in Saha equilibrium; everything else happens after.
 START_REDSHIFT = 3500.
@@ -24,9 +24,14 @@ def helium_fraction(omega_b, N_eff):
 
 
 def _recombination_parameters(params):
-    """Temperature of the CMB (K), density of hydrogen nuclei today (1/m^3), number of helium nuclei per hydrogen nucleus."""
+    """Temperature of the CMB (K), density of hydrogen nuclei today (1/m^3), number of helium nuclei per hydrogen nucleus.
+
+    The mass of the electron sets the scale of all energies, rates and lengths of recombination. With a mass m_e, relative to the usual one, recombination is thus the usual one
+    at the temperature T / m_e and the density n / m_e^3, in a universe that expands at the rate H / m_e: these are the values below. The width of the lines of helium, which also
+    depends on the mass of nuclei, is the only exception, and it is neglected.
+    """
     hydrogen = (1. - params['YHe']) * params['omega_b'] * constants.critical_density / constants.hydrogen_mass
-    return params['T_cmb'], hydrogen, params['YHe'] / (constants.helium_to_hydrogen_mass * (1. - params['YHe']))
+    return params['T_cmb'] / params['m_e'], hydrogen / params['m_e']**3, params['YHe'] / (constants.helium_to_hydrogen_mass * (1. - params['YHe']))
 
 
 def _saha_neutral(temperature, density, level, weight, other_electrons):
@@ -38,7 +43,7 @@ def _saha_neutral(temperature, density, level, weight, other_electrons):
 
 def recombination_steps(params, background, tolerance=1e-5):
     """Choose the steps of the recombination history with error control. Returns ln(a) at the start of the first one, and at the end of each."""
-    return library.cpu.adapt_recombination(np.array(_recombination_parameters(params), dtype='f8'), np.asarray(background.aH), LNA[0], SPACING,
+    return library.cpu.adapt_recombination(np.array(_recombination_parameters(params), dtype='f8'), np.asarray(background.aH / params['m_e']), LNA[0], SPACING,
                                            -np.log1p(START_REDSHIFT), tolerance)
 
 
@@ -69,7 +74,7 @@ class Reionization:
 @jax.tree_util.register_dataclass
 @dataclass
 class Thermodynamics:
-    """Functions of ln(a) on the grid :data:`background.LNA`, in units of Mpc."""
+    """Functions of ln(a) on the grid :data:`grid.LNA`, in units of Mpc."""
     electrons: jax.Array  # free electrons per hydrogen nucleus
     opacity: jax.Array  # Thomson scattering rate, in 1/Mpc
     sound_speed2: jax.Array  # squared sound speed of baryons
@@ -79,12 +84,12 @@ class Thermodynamics:
     @classmethod
     def compute(cls, params, background, steps, reionization=Reionization()):
         """``steps`` come from :func:`recombination_steps`. The heating of baryons by reionization is neglected."""
+        a, m_e = np.exp(LNA), params['m_e']
         temperature_cmb, hydrogen, helium_fraction = _recombination_parameters(params)
-        history = library.recombination(jnp.stack([temperature_cmb, hydrogen, helium_fraction]), background.aH, jnp.asarray(steps))
+        history = library.recombination(jnp.stack([temperature_cmb, hydrogen, helium_fraction]), background.aH / m_e, jnp.asarray(steps))
         ionized, ratio, ratio_slope = cls._interpolate(history, steps)
 
         # Before the integration: Saha equilibrium, and matter as hot as radiation
-        a = np.exp(LNA)
         radiation, density = temperature_cmb / a, hydrogen / a**3
         early = LNA < steps[0]
         hydrogen_ionized = jnp.where(early, 1. - _saha_neutral(radiation, density, 1.096787737e7, 1., helium_fraction), ionized[0])
@@ -93,7 +98,9 @@ class Thermodynamics:
         ratio, ratio_slope = jnp.where(early, 1., ratio), jnp.where(early, 0., ratio_slope)
         recombined = hydrogen_ionized + helium_fraction * (helium_ionized + helium_ionized_twice)
 
-        scattering = hydrogen * constants.thomson * constants.megaparsec / a**2  # opacity of one electron per hydrogen nucleus
+        # opacity of one electron per hydrogen nucleus; the cross section is proportional to 1 / m_e^2, until the usual mass is back at z = 50
+        m_e_reionization = 1. + (m_e - 1.) * 0.5 * (1. - np.tanh((LNA + np.log(51.)) / 0.1))
+        scattering = hydrogen * m_e**3 / m_e_reionization**2 * constants.thomson * constants.megaparsec / a**2
         late = slice(np.searchsorted(LNA, -np.log1p(50.)), None, 4)
         integrand = (scattering / background.aH)[late]
 
@@ -104,7 +111,7 @@ class Thermodynamics:
 
         z_reio = reionization.redshift(params['tau_reio'], optical_depth)
         electrons = reionization.electrons(z_reio, 1. / a - 1., helium_fraction, recombined)
-        temperature = ratio * radiation
+        temperature = ratio * params['T_cmb'] / a
         particles = 1. + (1. / constants.helium_to_hydrogen_mass - 1.) * params['YHe'] + (1. - params['YHe']) * electrons  # per hydrogen mass
         sound_speed2 = (constants.boltzmann / (constants.hydrogen_mass * constants.light**2) * particles * temperature
                         * (1. - (ratio_slope / ratio - 1.) / 3.))

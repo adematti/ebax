@@ -1,8 +1,13 @@
-"""Angular power spectra of the CMB: integrals over the line of sight, without curvature.
+"""Angular power spectra of the CMB: integrals over the line of sight.
 
 The transfer function of temperature or polarization is Theta_l(k) = int dchi S(k, chi) j_l(k chi), with chi the distance and S the source. Distances and wavenumbers
 are on fixed grids, for a fiducial cosmology, with Bessel functions calculated once. For another cosmology, where the CMB is ``scale`` times further, they
 stand for distances ``scale`` times larger and wavenumbers ``scale`` times smaller: k chi is the same.
+
+In a universe of curvature K, spherical Bessel functions become hyperspherical ones, of generalized wavenumber nu = sqrt(k^2 + K) (Lesgourgues & Tram 2014, arXiv:1312.2697).
+With r(chi) the radius of the sphere at the distance chi, r times this function is a solution u of u'' + (nu^2 - l (l + 1) / r^2) u = 0. The spherical Bessel function times chi
+obeys the same equation with 1 / chi^2 instead of 1 / r^2. The difference between the two, B, varies little with chi. Its value at the distance of the CMB gives
+Phi_l(nu, chi) = chi / r sqrt(p / nu) j_l(p chi), with p^2 = nu^2 - l (l + 1) B. The integral over k is then done at fixed p.
 """
 from dataclasses import dataclass
 from functools import partial
@@ -12,7 +17,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import library
-from .background import LNA, cumulative_integral, interpolate, primordial_spectrum
+from .background import primordial_spectrum
+from .grid import LNA, cumulative_integral, interpolate
 from .interpolation import MultipoleGrid, PiecewiseChebyshev, matmul
 from .lensing import limber_potential
 
@@ -128,7 +134,7 @@ class Integral:
             table = library.cpu.spherical_bessel(ell, self.k[rows, None] * distances) * weights[rows].astype('f4')
             self.blocks.append((ell, rows, jnp.asarray(np.moveaxis(table, 0, 1), dtype=line_of_sight.dtype)))
 
-    def __call__(self, wavenumbers, sources, scale, primordial):
+    def __call__(self, wavenumbers, sources, scale, primordial, curvature=None):
         """Power spectra 'tt', 'ee', 'te', and 'pp' with ``exact_potential``, at the multipoles of the range.
 
         Parameters
@@ -137,25 +143,57 @@ class Integral:
         sources : of temperature, polarization and lensing, divided by :meth:`Sampling.damping`.
         scale : distance to the CMB relative to the fiducial one.
         primordial : function of the wavenumber, primordial power spectrum.
+        curvature : for a curved universe, K and B, see the top of this file, and :meth:`Background.to_grid`.
         """
         k = self.k / scale
-        interpolation = wavenumbers.matrices(k, expected=self.k)
-        # wavenumber first, then distance, and temperature, polarization or lensing
-        sources = jnp.stack([wavenumbers.product(interpolation, source[self.distances].T.astype(self.blocks[0][-1].dtype)) for source in sources[:3 if self.exact_potential else 2]], axis=-1)
-        primordial = 4. * np.pi * primordial(k) * self.k_weights * scale**2 * self.damping(k)**2
+        sources = [source[self.distances].T.astype(self.blocks[0][-1].dtype) for source in sources[:3 if self.exact_potential else 2]]
+
+        def interpolate_sources(k, expected=None):
+            """Wavenumber first, then distance, and temperature, polarization or lensing."""
+            interpolation = wavenumbers.matrices(k, expected=expected)
+            return jnp.stack([wavenumbers.product(interpolation, source) for source in sources], axis=-1)
+
+        def weights(k): return 4. * np.pi * primordial(k) * self.damping(k)**2 * scale**2
+
+        if curvature is None: sources_flat, weights_flat = interpolate_sources(k, expected=self.k), weights(k) * self.k_weights
         spectra = []
         for ell, rows, table in self.blocks:
-            transfer = matmul(table, sources[rows]).astype('f8')  # wavenumber, multipole, temperature, polarization or lensing
+            # transfer functions: wavenumber, multipole, temperature, polarization or lensing
+            if curvature is None: transfer, weight = matmul(table, sources_flat[rows]).astype('f8'), weights_flat[rows]
+            else: transfer, weight = self._curved(ell, table, k[rows], curvature, interpolate_sources, weights)
             temperature, polarization = transfer[..., 0], transfer[..., 1] * np.sqrt((ell + 2.) * (ell + 1.) * ell * (ell - 1.))
             products = {'tt': temperature**2, 'ee': polarization**2, 'te': temperature * polarization} | ({'pp': transfer[..., 2]**2} if self.exact_potential else {})
-            spectra.append({name: primordial[rows] @ product for name, product in products.items()})
+            if curvature is None: spectra.append({name: weight @ product for name, product in products.items()})
+            else: spectra.append({name: self.k_weights[rows] @ (weight * product) for name, product in products.items()})
         return {name: jnp.concatenate([block[name] for block in spectra]) for name in spectra[0]}
+
+    @staticmethod
+    def _curved(ell, table, p, curvature, interpolate_sources, weights, size=3):
+        """Transfer functions, and weights of their squares in the integral over ln(p), both functions of p and of the multipole, in a curved universe.
+
+        The wavenumber k of the sources depends on both: they are interpolated in l (l + 1) between ``size`` values.
+        """
+        curvature, difference, to_grid = curvature
+        square = ell * (ell + 1.)
+        nodes = np.linspace(square[0], square[-1], min(size, len(ell)))
+        interpolation = np.array([np.prod([(square - other) / (node - other) for other in nodes if other != node], axis=0) * np.ones(len(ell)) for node in nodes])
+
+        def wavenumber2(square): return p[:, None]**2 + square * difference - curvature
+
+        def positive(square): return jnp.maximum(wavenumber2(square), 1e-12)
+
+        k_nodes = to_grid(jnp.sqrt(positive(nodes)))
+        transfer = sum(matmul(table, interpolate_sources(k_nodes[:, node])).astype('f8') * interpolation[node][:, None] for node in range(len(nodes)))
+        k2 = positive(square)
+        inside = k2 >= jnp.maximum(8. * curvature, -curvature)
+        k2 = jnp.where(inside, k2, 1.)
+        return transfer, jnp.where(inside, weights(jnp.sqrt(k2)) * p[:, None]**3 / (k2 * jnp.sqrt(k2 + curvature)), 0.)
 
 
 @jax.tree_util.register_dataclass
 @dataclass
 class Visibility:
-    """Last scattering, on the grid :data:`background.LNA`."""
+    """Last scattering, on the grid :data:`grid.LNA`."""
     transmission: jax.Array  # exp(-kappa), kappa being the optical depth from today
     rate: jax.Array  # visibility kappa' exp(-kappa), in 1/Mpc
     distance: jax.Array  # to the maximum of the visibility, in Mpc
@@ -226,13 +264,17 @@ class LineOfSight:
 
         rate, transmission = (interpolate(lna, LNA, values)[:, None] for values in [visibility.rate, visibility.transmission])
         values = perturbations.at(lna, 'velocity_b', 'weyl')
+        # in a curved universe, distances become radii, and the source of polarization is divided by the square of s_2, which multiplies its multipoles
+        if background.curved: values['polarization'] = values['polarization'] / (1. - 3. * background.curvature / k**2)
         polarization = rate * values['polarization']
         # gravity, and motions along the line of sight, with integrals by parts
         flux = rate * values['velocity_b'] / k + 3. / 16. * derivative(polarization) / k**2
         temperature = rate * (values['monopole'] + values['polarization'] / 16.) + 2. * transmission * derivative(values['weyl']) + derivative(flux)
-        distances = scale * np.maximum(self.distances, 1.)[:, None]  # the last one is 0, where Bessel functions are 0
-        lensing = 2. * values['weyl'] * jnp.maximum(1. / distances - 1. / visibility.distance, 0.)
-        return temperature, 3. / 16. * polarization / (k * distances)**2, lensing
+        distances = scale * np.maximum(self.distances, 1.)  # the last one is 0, where Bessel functions are 0
+        radii = background.radius(distances)
+        lensing = 2. * values['weyl'] * jnp.maximum(background.radius(visibility.distance - distances) / (background.radius(visibility.distance) * radii), 0.)[:, None]
+        sources = temperature, 3. / 16. * polarization / (k * radii[:, None])**2, lensing
+        return tuple(source * (distances / radii)[:, None] for source in sources) if background.curved else sources
 
     def __call__(self, params, background, thermodynamics, perturbations, boost=None):
         """Power spectra C_l of temperature and polarization 'tt', 'ee', 'te' and of the lensing potential 'pp', without units, for multipoles from 2 to ell_max.
@@ -246,9 +288,10 @@ class LineOfSight:
         # The spectra do not depend on it, but it matters for gradients: with fixed distances, a change of the distance to the CMB would shift the phases of
         # the transfer functions, by large amounts that almost cancel out in the spectra.
         scale = visibility.distance / self.fiducial_distance
-        nodes = self.wavenumbers.nodes
+        nodes = background.from_grid(self.wavenumbers.nodes)
         sources = [source / self.sampling.damping(nodes) for source in self.sources(background, visibility, perturbations, nodes, scale)]
-        spectra = [integral(self.wavenumbers, sources, scale, partial(primordial_spectrum, params)) for integral in self.integrals]
+        curvature = (background.curvature, 1. / background.radius(visibility.distance)**2 - 1. / visibility.distance**2, background.to_grid) if background.curved else None
+        spectra = [integral(self.wavenumbers, sources, scale, partial(primordial_spectrum, params), curvature=curvature) for integral in self.integrals]
         spectra, exact = {name: jnp.concatenate([spectrum[name] for spectrum in spectra]) for name in ['tt', 'ee', 'te']}, [spectrum['pp'] for spectrum in spectra if 'pp' in spectrum]
         ell = self.multipoles_potential.nodes
 

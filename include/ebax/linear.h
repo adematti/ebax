@@ -29,9 +29,16 @@ struct TermList {
     }
 };
 
-template <class System> constexpr TermList list_sums() {TermList term; System::sums(term); return term;}
-template <class System> constexpr TermList list_equations() {TermList term; System::equations(term); return term;}
-template <class System> constexpr TermList list_outputs() {TermList term; System::outputs(term); return term;}
+// The same terms, with the position of their column in the table of the content
+template <class Content>
+constexpr TermList locate_columns(TermList term) {
+    for (int i = 0; i < term.size; i++) term.terms[i].column = Content::position(term.terms[i].column);
+    return term;
+}
+
+template <class System> constexpr TermList list_sums() {TermList term; System::sums(term); return locate_columns<typename System::Content>(term);}
+template <class System> constexpr TermList list_equations() {TermList term; System::equations(term); return locate_columns<typename System::Content>(term);}
+template <class System> constexpr TermList list_outputs() {TermList term; System::outputs(term); return locate_columns<typename System::Content>(term);}
 template <class System> struct Sums {static constexpr TermList LIST = list_sums<System>();};
 template <class System> struct Equations {static constexpr TermList LIST = list_equations<System>();};
 template <class System> struct Outputs {static constexpr TermList LIST = list_outputs<System>();};

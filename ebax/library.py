@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from ebaxlib import cpu
 
-from .background import LNA, SPACING
+from .grid import LNA, SPACING
 
 try:
     from ebaxlib import cuda
@@ -20,8 +20,8 @@ for _platform, _module in {'cpu': cpu, 'CUDA': cuda}.items():
     if _module is None: continue
     for _name, _handler in _module.handlers().items(): jax.ffi.register_ffi_target(f'ebax_{_name}', _handler, platform=_platform)
 
-#: Sizes of the arrays, and choice of the steps, for each content of the universe, see background.py
-CONTENTS = {'minimal': cpu.minimal, 'extended': cpu.extended}
+#: Columns, sizes of the arrays, and choice of the steps, for each solver of the perturbations, see the end of include/ebax/columns.h
+CONTENTS = cpu.CONTENTS
 RECOMBINATION_NOUTPUTS, RECOMBINATION_NINPUTS = 12, 13
 #: Positions within a step, from 0 to 1, where the perturbations are given
 STEP_NODES = np.array(cpu.STEP_NODES)
@@ -64,21 +64,21 @@ def _output_tangent(adjoint, output, *tangents):
     return jax.lax.custom_linear_solve(lambda solution: solution, right_side, solve, transpose_solve)[1]
 
 
-def _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
+def _perturbations(solver, precision, k, values, slopes, start, initial, step_ends, phase_ends, record):
     nmodes, max_steps = step_ends.shape
     # a trajectory without rows is not recorded
-    outputs = [((nmodes, max_steps, len(STEP_NODES), CONTENTS[content].NOUTPUTS), PRECISIONS[precision]),
-               ((nmodes, max_steps if record else 0, CONTENTS[content].STATE_SIZE), jnp.float64)]
-    return _call(f'perturbations_{content}_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
+    outputs = [((nmodes, max_steps, len(STEP_NODES), CONTENTS[solver].NOUTPUTS), PRECISIONS[precision]),
+               ((nmodes, max_steps if record else 0, CONTENTS[solver].STATE_SIZE), jnp.float64)]
+    return _call(f'perturbations_{solver}_{precision}', outputs, k, values, slopes, start, initial, step_ends, phase_ends)
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(0, 1))
-def perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends):
+def perturbations(solver, precision, k, values, slopes, start, initial, step_ends, phase_ends):
     """Integrate the perturbations of each wavenumber.
 
     Parameters
     ----------
-    content : 'minimal' or 'extended', see background.py.
+    solver : one of ``CONTENTS``, see background.py.
     precision : 'standard' for single precision, except for tight coupling, or 'double'.
     k : wavenumbers.
     values, slopes : columns of include/ebax/columns.h on the grid of ln(a), and their derivatives, of the type of ``precision``.
@@ -91,17 +91,17 @@ def perturbations(content, precision, k, values, slopes, start, initial, step_en
     Array of shape (number of wavenumbers, number of steps, len(STEP_NODES), NOUTPUTS), see :class:`perturbations.Perturbations`. There are zeros after the last
     step.
     """
-    return _perturbations(content, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
+    return _perturbations(solver, precision, k, values, slopes, start, initial, step_ends, phase_ends, record=False)[0]
 
 
 @perturbations.defjvp
-def _perturbations_jvp(content, precision, args, tangents):
-    output, trajectory = _perturbations(content, precision, *args, record=True)
+def _perturbations_jvp(solver, precision, args, tangents):
+    output, trajectory = _perturbations(solver, precision, *args, record=True)
     values, initial = args[1], args[4]
 
     def adjoint(output_bar):
         outputs = [(values.shape, values.dtype), (values.shape, values.dtype), (initial.shape, initial.dtype), (trajectory.shape, trajectory.dtype)]
-        return _call(f'perturbations_adjoint_{content}_{precision}', outputs, *args, trajectory, output_bar)[:3]
+        return _call(f'perturbations_adjoint_{solver}_{precision}', outputs, *args, trajectory, output_bar)[:3]
 
     return output, _output_tangent(adjoint, output, tangents[1], tangents[2], tangents[4])
 
@@ -135,3 +135,32 @@ def _recombination_jvp(args, tangents):
         return _call('recombination_adjoint', outputs, *args, history, history_bar)[:2]
 
     return history, _output_tangent(adjoint, history, *tangents[:2])
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(2,))
+def scalar_field(parameters, species, nsteps):
+    """Find the mass and the scale of the potential of a scalar field, and integrate its motion until today.
+
+    Parameters
+    ----------
+    parameters : largest fraction of the energy that the field makes, ln(a) at that time, initial value of the field and power of the potential, see include/ebax/scalar_field.h.
+    species : 4 pi G rho and 4 pi G (rho + p) of everything else on the grid of ln(a), in 1/Mpc^2, of shape (number of points, 2).
+    nsteps : number of steps, each of cpu.SCALAR_FIELD_STRIDE points of the grid.
+
+    Returns
+    -------
+    Array of shape (number of steps + 2, 2): logarithms of the squares of the mass and of the scale, then the field and its derivative with respect to ln(a), at the start of each
+    step and at the end.
+    """
+    return _call('scalar_field', [((nsteps + 2, 2), jnp.float64)], parameters, species)[0]
+
+
+@scalar_field.defjvp
+def _scalar_field_jvp(nsteps, args, tangents):
+    output = scalar_field(*args, nsteps)
+
+    def adjoint(output_bar):
+        outputs = [(array.shape, jnp.float64) for array in args] + [((nsteps, 2, cpu.SCALAR_FIELD_NINPUTS), jnp.float64)]  # the last one is a work array
+        return _call('scalar_field_adjoint', outputs, *args, output, output_bar)[:2]
+
+    return output, _output_tangent(adjoint, output, *tangents)

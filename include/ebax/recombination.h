@@ -38,7 +38,9 @@ constexpr double HE_2P_TRIPLET = 1.690871466e7, HE_2S_TRIPLET = 1.5985597526e7, 
 constexpr double EINSTEIN_SINGLET = 1.798287e9, EINSTEIN_TRIPLET = 177.58;
 constexpr double PHOTOIONIZATION_SINGLET = 1.436289e-22, PHOTOIONIZATION_TRIPLET = 1.484872e-22;  // of hydrogen, at the helium lines
 constexpr double KELVIN = PLANCK * LIGHT / BOLTZMANN;  // from a level in 1/m to K
-// Corrections fitted to CosmoRec: recombination coefficient of hydrogen, and two Gaussians in ln(1 + z) for the escape of Lyman alpha photons
+// Corrections fitted to CosmoRec, as functions of the temperature of radiation relative to today: recombination coefficient of hydrogen, and two Gaussians in the logarithm
+// of this temperature for the escape of Lyman alpha photons
+constexpr double TEMPERATURE_TODAY = 2.7255;
 constexpr double FUDGE = 1.125, FUDGE_HE = 0.84724;
 constexpr double GAUSS_AMPLITUDE1 = -0.139527, GAUSS_CENTER1 = 7.281306, GAUSS_WIDTH1 = 0.163897;
 constexpr double GAUSS_AMPLITUDE2 = 0.0729892, GAUSS_CENTER2 = 6.766704, GAUSS_WIDTH2 = 0.278583;
@@ -71,8 +73,8 @@ HOSTDEVICE Number escape_probability(const Number &depth) {
 
 // Factor of the recombination rate of helium, fitted to CosmoRec for 1500 < z < 3000. Helium is in equilibrium before, and neutral after.
 template <typename Number>
-HOSTDEVICE Number helium_rate_correction(const Number &redshift1) {
-    const Number u = (redshift1 - 1. - 1968.1135) / 774.03124, u2 = u * u;
+HOSTDEVICE Number helium_rate_correction(const Number &relative_temperature) {
+    const Number u = (relative_temperature - 1. - 1968.1135) / 774.03124, u2 = u * u;
     return 1. + (0.07805481 + 0.8993687 * u - 3.063897 * u2) / (1. + 3.752520 * u2 + 18.12676 * u2 * u2);
 }
 
@@ -92,7 +94,8 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     const Number log_temperature = logarithm(temperature / 1e4);
     const Number down = 4.309e-19 * exponential(-0.6166 * log_temperature) / (1. + 0.6703 * exponential(0.5300 * log_temperature));
     const Number up = down * states * exponential((H_ALPHA - H_ION) * inverse_temperature);
-    const Number gauss1 = (-lna - GAUSS_CENTER1) / GAUSS_WIDTH1, gauss2 = (-lna - GAUSS_CENTER2) / GAUSS_WIDTH2;
+    const Number relative_temperature = radiation_temperature / TEMPERATURE_TODAY, log_relative = logarithm(relative_temperature);
+    const Number gauss1 = (log_relative - GAUSS_CENTER1) / GAUSS_WIDTH1, gauss2 = (log_relative - GAUSS_CENTER2) / GAUSS_WIDTH2;
     const Number escape = (1. + GAUSS_AMPLITUDE1 * exponential(-gauss1 * gauss1) + GAUSS_AMPLITUDE2 * exponential(-gauss2 * gauss2))
                           * inverse_hubble / (8. * PI * H_ALPHA * H_ALPHA * H_ALPHA) * hydrogen_density * neutral_H;
     const Number two_photon = 1. + escape * TWO_PHOTON_H;
@@ -131,7 +134,7 @@ HOSTDEVICE_CALL void derivative(const Parameters<Scalar> &parameters, bool with_
     const Number triplet_rate = (EINSTEIN_TRIPLET * escape_triplet + continuum_triplet) * exponential((HE_2S_TRIPLET - HE_2P_TRIPLET) * inverse_temperature);
     const Number triplet = (electrons * x_He * hydrogen_density * down_triplet - 3. * up_triplet * neutral_He * exponential(-HE_2S_TRIPLET * inverse_temperature))
                            * triplet_rate / (up_triplet + triplet_rate + 1e-30);
-    out[HELIUM] = -(singlet + triplet) * helium_rate_correction(redshift1) * inverse_hubble;
+    out[HELIUM] = -(singlet + triplet) * helium_rate_correction(relative_temperature) * inverse_hubble;
 }
 
 using rodas5p::NTIMES;

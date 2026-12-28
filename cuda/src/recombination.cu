@@ -1,3 +1,4 @@
+#include "ebax/calls_recombination.h"
 #include "launch.h"
 
 using namespace ebax;
