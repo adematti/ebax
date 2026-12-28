@@ -93,15 +93,17 @@ class Model:
         Whether :meth:`cmb` also returns the lensed spectra.
     sampling : Sampling, optional
         Precision of the CMB spectra.
+    clip : bool, default=False
+        Where the theory has no solution, by ``solution.background.diagnostics['violation']`` > 0, give the spectra of another theory, that has one, instead of nan.
     """
     def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, variations=None, content='minimal', dark_energy=None, tolerance=1e-3, precision='standard', switches=PhaseSwitches(),
-                 ell_max=None, lensing=True, sampling=Sampling()):
+                 ell_max=None, lensing=True, sampling=Sampling(), clip=False):
         if not jax.config.jax_enable_x64: raise RuntimeError("ebax needs jax.config.update('jax_enable_x64', True)")
         fiducial = fiducial or {}
         self.content, self.dark_energy, self.fiducial = content, dark_energy, CONTENTS[content].parameters
         if dark_energy is not None: self.fiducial = self.fiducial | fiducial
         self.fiducial = self.update(fiducial)
-        self.precision = precision
+        self.precision, self.clip = precision, clip
         background = Background.compute(self.fiducial, content, dark_energy)
         self.recombination_steps = recombination_steps(self.fiducial, background)
         thermodynamics = Thermodynamics.compute(self.fiducial, background, self.recombination_steps)
@@ -129,7 +131,7 @@ class Model:
         params = self.update(params)
         background = Background.compute(params, self.content, self.dark_energy)
         thermodynamics = Thermodynamics.compute(params, background, self.recombination_steps)
-        perturbations = Perturbations.compute(background, thermodynamics, self.grid, precision=self.precision)
+        perturbations = Perturbations.compute(background, thermodynamics, self.grid, precision=self.precision, clip=self.clip)
         return Solution(params, jnp.asarray(self.k), background, thermodynamics, perturbations, None if self.line_of_sight is None else self.line_of_sight.wavenumbers)
 
     def cmb(self, solution, boost=None):

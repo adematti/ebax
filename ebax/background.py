@@ -115,7 +115,8 @@ class Background:
     content: str = field(metadata={'static': True})
     massive_neutrinos: MassiveNeutrinos = None  # None for the content 'minimal'
     columns: dict = field(default_factory=dict)  # those of the perturbations that are specific to the content, see include/ebax/columns.h
-    # of the content: 'quasi_static' strength of theories of gravity, see gravity.py; 'kinetic' and 'sound_speed2' for Horndeski gravity, positive for stable theories; 'mass' and 'scale' of the potential
+    # of the content: 'violation', by how much the theory is outside the domain where its perturbations have a solution (0 inside), the columns being then those of another theory, inside;
+    # 'quasi_static' strength of theories of gravity, see gravity.py; 'kinetic' and 'sound_speed2' for Horndeski gravity, positive for stable theories; 'mass' and 'scale' of the potential
     # of early dark energy
     diagnostics: dict = field(default_factory=dict)
 
@@ -198,7 +199,9 @@ class Background:
             uncoupled = densities
             for _ in range(dark_sector.Exchange.NITERATIONS):
                 cdm, evolution = dark_sector.Exchange(params, aH).densities(densities['cdm'], densities['dark_energy'], uncoupled['cdm'], uncoupled['dark_energy'])
-                densities = densities | {'cdm': cdm, 'dark_energy': evolution * uncoupled['dark_energy']}
+                # cold dark matter that receives energy must have had some before: the theory is outside its domain of validity below 1% of baryons
+                shortage = jnp.max(0.01 - cdm / densities['baryon'])
+                densities = densities | {'cdm': jnp.maximum(cdm, 0.01 * densities['baryon']), 'dark_energy': evolution * uncoupled['dark_energy']}
                 aH = jnp.sqrt(2. / 3. * sum(densities.values()) - curvature)
             inertia_dark = evolution * inertia_dark
         if 'decay_rate' in params:
@@ -218,4 +221,5 @@ class Background:
         background = cls(aH=aH, tau=1. / aH[0] + cumulative_integral(1. / aH), densities=densities, inertia=inertia, inertia_dark=inertia_dark, curvature=curvature, content=content,
                          massive_neutrinos=massive_neutrinos, columns=columns, diagnostics=diagnostics)
         if CONTENTS[content].columns is not None: background.columns, background.diagnostics = CONTENTS[content].columns(params, background)
+        if 'dark_exchange' in params: background.diagnostics['violation'] = jnp.maximum(shortage, 0.)
         return background

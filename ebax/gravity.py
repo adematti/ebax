@@ -7,6 +7,8 @@ They also return as diagnostics the strength of gravity well inside the horizon,
 mu = h_1 (D_0 + N_5 k^2) / (D_0 + N_3 k^2), with k in 1/Mpc.
 
 It is exact for the theories given by their strengths, and the quasi-static limit (Pace et al. 2019, arXiv:1902.06978) of Horndeski theories.
+
+The other diagnostic is 'violation', by how much a theory is outside the domain where its perturbations have a solution, 0 inside. The columns are then those of another theory, inside.
 """
 import jax.numpy as jnp
 import numpy as np
@@ -14,38 +16,55 @@ import numpy as np
 from . import constants
 from .grid import LNA, cumulative_integral, derivative
 
+#: Times (one in 20 of LNA, with today) and k^2 (1/Mpc^2) where the domain of validity of the strengths of gravity is computed
+_TIMES = np.arange(len(LNA) - 1, -1, -20)
+_K2 = np.append(0., np.geomspace(1e-6, 20., 75))[:, None]**2
 
-def horndeski(background, alpha_K, alpha_B, alpha_M, mass2):
+
+def horndeski(background, alpha_K, alpha_B, alpha_M, log_mass2):
     """Horndeski gravity with gravitational waves at the speed of light, from the functions of ln(a) of Bellini & Sawicki (2014), with the sign of hi_class for ``alpha_B``.
 
     The equations are those of Zumalacarregui et al. (2017, arXiv:1605.06102), appendix A, in terms of aH V_X, dV_X / dtau and derivatives with respect to ln(a).
     Dark energy is replaced by its contribution to (aH)', which avoids the difference of large terms at early times.
 
-    mass2 : square of the Planck mass, relative to its usual value; its logarithmic derivative is ``alpha_M``.
+    log_mass2 : logarithm of the square of the Planck mass, relative to its usual value; its derivative is ``alpha_M``.
+
+    A theory is valid if the squared speed of sound of its scalar field is positive, and if alpha_B < 2. Outside, alpha_B and alpha_M are set to 0: gravity is that of general relativity.
     """
     aH2 = background.aH**2
     matter, dark = background.inertia / aH2, background.inertia_dark / aH2  # their sum is 1 - (aH)' / aH
     pressure = background.inertia - sum(density for name, density in background.densities.items() if name != 'dark_energy')
-    inverse_mass, braiding, growth = 1. / mass2, 2. - alpha_B, -(matter + dark)
-    alpha_B_slope, kinetic = derivative(alpha_B), alpha_K + 1.5 * alpha_B**2
-    lambda2 = 2. * dark + 2. * matter * (1. - inverse_mass) + alpha_B * growth + alpha_B_slope
+    growth = -(matter + dark)
+
+    def get_field(alpha_B, alpha_M, mass_change):
+        """Return the kinetic term, lambda2, and the squared speed of sound times the kinetic term."""
+        lambda2 = 2. * dark - 2. * matter * mass_change + alpha_B * growth + derivative(alpha_B)
+        return alpha_K + 1.5 * alpha_B**2, lambda2, lambda2 + 0.5 * (2. - alpha_B) * (alpha_B + 2. * alpha_M)
+
+    mass_change = jnp.expm1(-log_mass2)  # 1 / mass2 - 1, without rounding errors at early times, when it is tiny
+    kinetic, _, sound_speed2 = get_field(alpha_B, alpha_M, mass_change)
+    # at the start of the grid, the Planck mass misses its change before
+    violation = jnp.maximum(jnp.max(-(sound_speed2 / kinetic)[np.searchsorted(LNA, np.log(1e-7)):]), 0.) + jnp.maximum(jnp.max(alpha_B) - 1.98, 0.)
+    diagnostics = {'violation': violation, 'kinetic': kinetic, 'sound_speed2': sound_speed2 / kinetic}
+    alpha_B, alpha_M, mass_change = (jnp.where(violation > 0., 0., value) for value in [alpha_B, alpha_M, mass_change])
+    kinetic, lambda2, sound_speed2 = get_field(alpha_B, alpha_M, mass_change)
+    inverse_mass, braiding, alpha_B_slope = 1. + mass_change, 2. - alpha_B, derivative(alpha_B)
     friction = braiding * (4. + alpha_M + 2. * growth + derivative(jnp.log(kinetic)))
     lambda7 = kinetic / 8. * (friction + lambda2)
     lambda8 = (-lambda2 / 8. * (kinetic - 3. * lambda2 + 3. * alpha_B_slope) - kinetic / 8. * friction
                + braiding / 8. * ((3. * lambda2 - kinetic) * growth - 3. * alpha_B * inverse_mass * (derivative(pressure) - 2. * pressure) / aH2))
-    sound_speed2 = lambda2 + 0.5 * braiding * (alpha_B + 2. * alpha_M)  # times kinetic
     total, mixing = kinetic * braiding, (alpha_K + 3. * alpha_B) / braiding
     columns = {'INVERSE_MASS': inverse_mass, 'HALF_MASS_GROWTH': 0.5 * alpha_M,
                'H_CONTRAST': 4. * inverse_mass / braiding, 'H_CURVATURE': 4. / (braiding * aH2), 'H_FIELD_RATE': -2. * mixing,
-               'H_FIELD': -2. * (mixing - 3. * dark + 3. * matter * (2. * inverse_mass / braiding - 1.)), 'H_FIELD_GRADIENT': -2. * alpha_B / (braiding * aH2),
-               'E_FIELD_RATE': 0.5 * alpha_B, 'E_FIELD': 0.5 * alpha_B - dark + matter * (inverse_mass - 1.), 'FIELD_GROWTH': 1. + growth,
+               'H_FIELD': -2. * (mixing - 3. * dark + 3. * matter * (2. * mass_change + alpha_B) / braiding), 'H_FIELD_GRADIENT': -2. * alpha_B / (braiding * aH2),
+               'E_FIELD_RATE': 0.5 * alpha_B, 'E_FIELD': 0.5 * alpha_B - dark + matter * mass_change, 'FIELD_GROWTH': 1. + growth,
                'RATE_FRICTION': 8. * lambda7 / total, 'RATE_FIELD': 8. * lambda8 / total, 'RATE_GRADIENT': 2. * sound_speed2 / (total * aH2),
                'RATE_CONTRAST': 2. * lambda2 * inverse_mass / total, 'RATE_PRESSURE': 3. * alpha_B * inverse_mass / kinetic}
     # quasi-static limit: the mass of the field, times kinetic, comes from the derivative of the pressure of everything
     slip, pressure = alpha_B + 2. * alpha_M, pressure + background.inertia_dark - background.densities['dark_energy']
     mass = -3. * (alpha_B * (growth * alpha_M - (derivative(pressure) - 2. * pressure) / aH2) + growth * lambda2)
     quasi_static = jnp.stack([inverse_mass, aH2 * mass, sound_speed2, (1. + alpha_M) * slip + lambda2])
-    return columns, {'kinetic': kinetic, 'sound_speed2': sound_speed2 / kinetic, 'quasi_static': quasi_static}
+    return columns, diagnostics | {'quasi_static': quasi_static}
 
 
 def _dark_energy_fraction(background):
@@ -57,7 +76,7 @@ def propto_omega(params, background):
     """Horndeski gravity with functions proportional to the fraction of dark energy: alpha_K = c_K Omega_DE, alpha_B = c_B Omega_DE and alpha_M = c_M Omega_DE."""
     fraction = _dark_energy_fraction(background)
     alpha_M = params['c_M'] * fraction
-    return horndeski(background, params['c_K'] * fraction, params['c_B'] * fraction, alpha_M, jnp.exp(cumulative_integral(alpha_M)))
+    return horndeski(background, params['c_K'] * fraction, params['c_B'] * fraction, alpha_M, cumulative_integral(alpha_M))
 
 
 def hill_valley(params, background):
@@ -68,7 +87,7 @@ def hill_valley(params, background):
     u = 0.5 * params['tau_M'] * (LNA - jnp.log(params['a_t']))
     sech2 = 4. / (jnp.exp(u) + jnp.exp(-u))**2
     alpha_M = params['c_M'] * jnp.tanh(u) * sech2
-    return horndeski(background, params['alpha_K'] * jnp.ones_like(u), -params['braiding_ratio'] * alpha_M, alpha_M, jnp.exp(-params['c_M'] / params['tau_M'] * sech2))
+    return horndeski(background, params['alpha_K'] * jnp.ones_like(u), -params['braiding_ratio'] * alpha_M, alpha_M, -params['c_M'] / params['tau_M'] * sech2)
 
 
 def strengths(background, force, curvature, force_transition=0., curvature_transition=0., inverse_scale2=1.):
@@ -77,15 +96,23 @@ def strengths(background, force, curvature, force_transition=0., curvature_trans
     k^2 Psi = -4 pi G a^2 mu (rho Delta + 3 (rho + p) sigma), k^2 Phi = -4 pi G a^2 nu rho Delta.
 
     They are ``force`` and ``curvature`` at large k, plus the transitions divided by 1 + k^2 ``inverse_scale2`` (Mpc^2). All are functions of ln(a).
+
+    Phi is divided by 1 + 3 nu g / k^2, with g = 4 pi G a^2 (rho + p). If nu < 0 near the horizon, i.e. mu > 2 Sigma, this vanishes at some k, where the solution diverges.
+    A theory is valid if it exceeds 1% of its value in general relativity at any k: for strengths that do not depend on k, nu > 0.01. Outside, nu - 1 is multiplied by a constant
+    to satisfy this, which does not change the growth of matter well inside the horizon, as it only depends on mu.
     """
     aH2, ones = background.aH**2, jnp.ones_like(background.aH)
     force, curvature, force_transition, curvature_transition, inverse_scale2 = (value * ones for value in [force, curvature, force_transition, curvature_transition, inverse_scale2])
+    source = 3. * background.inertia[_TIMES]
+    decrease = jnp.max(source / (_K2 + source) * (1. - curvature[_TIMES] - curvature_transition[_TIMES] / (1. + _K2 * inverse_scale2[_TIMES])))  # relative to general relativity
+    reduction = 1. - 0.99 / jnp.maximum(decrease, 0.99)
+    curvature, curvature_transition = curvature + reduction * (1. - curvature), (1. - reduction) * curvature_transition
     shift = curvature_transition * derivative(jnp.log(jnp.maximum(inverse_scale2, 1e-100)))
     return {'TRANSITION': inverse_scale2, 'CURVATURE_STRENGTH': curvature, 'CURVATURE_STRENGTH_T': curvature_transition, 'FORCE_STRENGTH': force, 'FORCE_STRENGTH_T': force_transition,
             'STRENGTH_GROWTH': derivative(curvature), 'STRENGTH_GROWTH_T': derivative(curvature_transition) - shift, 'STRENGTH_GROWTH_T2': shift,
             'MATTER_INERTIA': background.inertia / aH2, 'TOTAL_INERTIA': (background.inertia + background.inertia_dark) / aH2,
             'SCREENING': 3. * curvature * background.inertia, 'SCREENING_T': 3. * curvature_transition * background.inertia}, {
-            'quasi_static': jnp.stack([force + force_transition, ones, inverse_scale2, inverse_scale2 * force / (force + force_transition)])}
+            'violation': jnp.maximum(decrease - 0.99, 0.), 'quasi_static': jnp.stack([force + force_transition, ones, inverse_scale2, inverse_scale2 * force / (force + force_transition)])}
 
 
 def scalar_tensor(background, force, force_transition=0., inverse_scale2=1.):

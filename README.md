@@ -94,6 +94,15 @@ effect of the model on P(k), up to 3 /Mpc, then on the temperature of the CMB, u
 | `decaying` | `decay_fraction`, `decay_rate`, `decay_rate_ncdm` | decays of cold dark matter and of massive neutrinos to dark radiation | CLASS, with 300 multipoles of dark radiation: 4e-4, 9e-4 |
 | `early_dark_energy` | `f_ede`, `log10_z_c`, `theta_i`, `n_ede` | scalar field in the potential (1 - cos theta)^n | AxiCLASS: 2e-4, 8e-4 |
 
+Some of these theories have no solution for some values of their parameters, where their perturbations would diverge:
+
+- mu > 2 Sigma near the horizon, as the strength of the potential Phi, 2 Sigma - mu, is then negative: mu0 > 1 + 2 Sigma0, for instance, and gamma_0 < 0.4, unless mu tends to 1 at large scales (`t_k` = 3);
+- unstable Horndeski theories, where the squared speed of sound of the scalar field is negative, or alpha_B > 2. For `propto_omega`, stability during the domination of radiation needs about c_B + c_M > 0;
+- an exchange of energy such that the density of cold dark matter was negative at early times: `dark_exchange` above about 0.8.
+
+`background.diagnostics['violation']` tells by how much a theory is outside its domain, and is 0 inside. The spectra are then nan or, with `Model(clip=True)`, those of another theory, inside, for a sampler or a
+minimizer that applies the limit itself: the same mu with a larger Sigma, general relativity instead of an unstable Horndeski theory, or cold dark matter that never goes below 1% of the density of baryons.
+
 For k < 0.002 /Mpc, scattering depends on how dark energy is described: the largest difference is 0.4% at 0.001 /Mpc.
 
 Lengths are in Mpc. The energy that dark energy gives to cold dark matter per unit of ln(a) is the sum of `dark_exchange` times its density, `dark_exchange_cdm` times that of cold dark matter, and

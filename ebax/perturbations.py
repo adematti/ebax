@@ -206,13 +206,17 @@ class Perturbations:
     values: jax.Array  # of shape (number of wavenumbers, number of steps, len(library.STEP_NODES), 7 or 8)
 
     @classmethod
-    def compute(cls, background, thermodynamics, grid, precision='standard'):
-        """precision : 'standard' for single precision, except for tight coupling, or 'double'."""
+    def compute(cls, background, thermodynamics, grid, precision='standard', clip=False):
+        """precision : 'standard' for single precision, except for tight coupling, or 'double'.
+
+        clip : outside the domain of validity of the theory (``background.diagnostics['violation']`` > 0), give the perturbations of another theory, inside, instead of nan.
+        """
         values, slopes = (array.astype(library.PRECISIONS[precision]) for array in coefficients(background, thermodynamics))
         k = jnp.asarray(grid.wavenumbers(background))
         start, initial = initial_conditions(k, background, thermodynamics)
         step_ends = grid.step_ends(start, background, thermodynamics)
         output = library.perturbations(background.solver, precision, k, values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
+        if not clip and 'violation' in background.diagnostics: output = jnp.where(background.diagnostics['violation'] > 0., jnp.nan, output)
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output)
 
     def at(self, lna, first=NAMES[0], last=NAMES[-1]):
