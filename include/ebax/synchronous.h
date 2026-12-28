@@ -135,6 +135,10 @@ struct Synchronous {
         term(H, UNIT, -6., FLUX_DARK);
         term(E, INVERSE_LAPLACE, 1., FLUX);
         term(E, INVERSE_LAPLACE, 1., FLUX_DARK);
+        if constexpr (has(INTERACTION)) {  // dark energy flows to where it gives more energy, and stays smooth: this is not part of FLUX_DARK
+            term(H, DARK_SUPPLY_FLUX, 6., CDM);
+            term(E, DARK_SUPPLY_FLUX, -1., CDM);
+        }
         if constexpr (has(CURVATURE)) term(E, CURVATURE_RATIO, 0.5, H);
         if (STREAMING) term(E, RADIATION, -2. / 3., H);
     }

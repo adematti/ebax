@@ -8,28 +8,57 @@ from .grid import LNA, MOMENTUM_NODES, cumulative_integral
 BARN_PER_GEV = 1e-28 * constants.light**2 / (1e9 * constants.electronvolt)  # in m^2 / kg
 
 
-def exchange(params, cdm, dark_energy, inertia_dark):
-    """Densities of cold dark matter and dark energy (4 pi G a^2 rho) when dark energy gives ``dark_exchange`` times its density to cold dark matter, per unit of ln(a).
+class Exchange:
+    """Energy that dark energy gives to cold dark matter, per unit of ln(a): it is the sum of
 
-    cdm, dark_energy, inertia_dark : those without exchange. The densities today are the same.
+    - ``dark_exchange`` rho_DE, ``dark_exchange_cdm`` rho_cdm and ``dark_exchange_mixed`` rho_DE rho_cdm / (rho_DE + rho_cdm);
+    - the same with ``dark_exchange_H0``, ``dark_exchange_cdm_H0`` and ``dark_exchange_mixed_H0``, times H_0 / H: the rate per unit of time is then constant.
+
+    aH : conformal Hubble rate, in 1/Mpc.
     """
-    decrease = jnp.exp(-params['dark_exchange'] * LNA)
-    dark_energy, inertia_dark = decrease * dark_energy, decrease * inertia_dark
-    gained = params['dark_exchange'] * cumulative_integral(dark_energy * np.exp(LNA))  # times a, for matter
-    return cdm + (gained - gained[-1]) * np.exp(-LNA), dark_energy, inertia_dark
+    NITERATIONS = 12
+
+    def __init__(self, params, aH):
+        slowing = aH[-1] / aH * np.exp(LNA)  # H_0 / H
+        self.dark_energy, self.cdm, self.mixed = (params[f'dark_exchange{name}'] + params[f'dark_exchange{name}_H0'] * slowing for name in ['', '_cdm', '_mixed'])
+
+    def densities(self, cdm, dark_energy, cdm_uncoupled, dark_energy_uncoupled):
+        """Densities (4 pi G a^2 rho) of cold dark matter, and of dark energy relative to that without exchange, from approximations of them, ``cdm`` and ``dark_energy``.
+
+        The densities today are the same as without exchange. The solutions are exact for energy proportional to the density of the species that gives or receives it.
+        """
+        share = self.mixed * cdm * dark_energy / (cdm + dark_energy)
+
+        def until_today(values): return -cumulative_integral(values[::-1])[::-1]  # minus the integral from a to today, which is much smaller than the one before
+
+        gain = jnp.exp(until_today(self.cdm))
+        cdm = cdm_uncoupled * gain + np.exp(-LNA) * gain * until_today((self.dark_energy * dark_energy + share) * np.exp(LNA) / gain)
+        loss = jnp.exp(-until_today(self.dark_energy))
+        return cdm, loss * (1. - until_today((self.cdm * cdm + share) / (loss * dark_energy_uncoupled)))
+
+    def dilution(self, cdm, dark_energy):
+        """Rate at which the energy received decreases the density contrast of cold dark matter, per unit of ln(a). Energy proportional to the density of cold dark matter does not."""
+        return self.dark_energy * dark_energy / cdm + self.mixed * cdm * dark_energy / (cdm + dark_energy)**2
+
+    def response(self, cdm, dark_energy):
+        """Change of the energy received per unit of ln(a) with the density of cold dark matter: this is the rate at which dark energy supplies energy to its perturbations."""
+        return self.cdm + self.mixed * (dark_energy / (cdm + dark_energy))**2
 
 
 def interaction(params, background):
-    """Columns of include/ebax/columns.h for an exchange of energy, and for the scattering of cold dark matter on dark energy with the cross section ``xi_ds`` per unit of mass, in b / GeV
-    (Simpson 2010).
+    """Columns of include/ebax/columns.h for an exchange of energy, see :class:`Exchange`, and for the scattering of cold dark matter on dark energy with the cross section ``xi_ds`` per unit
+    of mass, in b / GeV (Simpson 2010).
 
-    The energy received by cold dark matter has no velocity relative to it. In its frame, it is the same everywhere: dark energy is as smooth as a cosmological constant.
+    The energy received by cold dark matter has no velocity relative to it. Dark energy is as smooth as without exchange: when the energy received follows the perturbations of cold dark matter,
+    dark energy flows towards them, such that the total energy is conserved. This is an approximation for wavelengths larger than the horizon. The scattering ignores this flow, whose velocity has
+    no limit in the past, when the density of dark energy vanishes.
     """
     aH, densities = background.aH, background.densities
     # from 4 pi G a^2 (rho + p) to the rate of scattering in conformal time, in 1/Mpc
     rate = params['xi_ds'] * BARN_PER_GEV * constants.critical_density * constants.megaparsec / (1.5 * (1e5 / constants.light)**2) * np.exp(-LNA)
-    return {'FLUX_CDM': densities['cdm'] / aH, 'DARK_DRAG': rate * background.inertia_dark / aH, 'DARK_PUSH': rate,
-            'DARK_EXCHANGE': params['dark_exchange'] * densities['dark_energy'] / densities['cdm']}, {}
+    exchange, cdm, dark_energy = Exchange(params, aH), densities['cdm'], densities['dark_energy']
+    return {'FLUX_CDM': cdm / aH, 'DARK_DRAG': rate * background.inertia_dark / aH, 'DARK_PUSH': rate, 'DARK_EXCHANGE': exchange.dilution(cdm, dark_energy),
+            'DARK_SUPPLY': cdm * exchange.response(cdm, dark_energy)}, {}
 
 
 def _emission_multipoles(velocity):

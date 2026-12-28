@@ -112,12 +112,13 @@ class StepGrid:
 
     variations : pairs of background and thermodynamics of other cosmologies: steps are short enough for them too.
     interpolated : whether wavenumbers are the nodes of an interpolation, see :meth:`Background.from_grid`.
+    resolution : redshift, and largest step in ln(a) after it, for coefficients that change too fast to be noticed by the control of errors.
     """
     MIN_LENGTH = 0.02
     SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
     MAX_STEP = 0.4  # in ln(a), after tight coupling, for the interpolation between steps
 
-    def __init__(self, k, background, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False):
+    def __init__(self, k, background, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False, resolution=(0., np.inf)):
         self.nodes, self.interpolated, self.switches = np.asarray(k, dtype='f8'), interpolated, switches
         k = np.asarray(self.wavenumbers(background))
         loose, short, streaming = (np.asarray(time) for time in switches.times(k, background, thermodynamics))
@@ -139,6 +140,7 @@ class StepGrid:
             wavenumbers = self.wavenumbers(cosmology[0])
             start, initial = (np.asarray(array) for array in initial_conditions(wavenumbers, *cosmology))
             bounds = np.asarray(self.phase_bounds(start, *cosmology))
+            if cosmology[0] is background: start_fiducial, bounds_fiducial = start, bounds
             step_ends, phase_ends = library.CONTENTS[background.solver].adapt_perturbations(np.asarray(wavenumbers), *(np.asarray(array) for array in coefficients(*cosmology)),
                                                                                              LNA[0], SPACING, start, initial, bounds,
                                                                                              np.broadcast_to(np.asarray(tolerance, dtype='f8'), k.shape), self.MAX_STEP)
@@ -146,6 +148,12 @@ class StepGrid:
             for row, phase in np.argwhere(self.active):
                 begin, steps = begins[row, phase], step_ends[row, first_steps[row, phase]:first_steps[row, phase + 1]]
                 edges[row][phase].append(np.concatenate([[0.], (steps - begin) / (bounds[row, phase] - begin)]))
+        begins, bounds = np.column_stack([start_fiducial, bounds_fiducial]), bounds_fiducial
+        resolved, step = -np.log1p(resolution[0]), resolution[1]
+        for row, phase in np.argwhere(self.active & (bounds > resolved)):
+            begin, end = begins[row, phase], bounds[row, phase]
+            first = max(begin, resolved)
+            edges[row][phase].append(np.unique(np.append(0., (np.linspace(first, end, int(np.ceil((end - first) / step)) + 1) - begin) / (end - begin))))
         edges = [[merge_steps(items) if items else np.zeros(1) for items in row] for row in edges]
         self.phase_ends = np.cumsum([[len(items) - 1 for items in row] for row in edges], axis=1)
         self.fractions = np.ones((len(k), self.phase_ends.max()))

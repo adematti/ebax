@@ -85,11 +85,22 @@ effect of the model on P(k), up to 3 /Mpc, then on the temperature of the CMB, u
 | `mu_sigma` | `mu0`, `Sigma0` | strengths of gravity proportional to the fraction of dark energy | ISiTGR: 2e-5, 4e-4 |
 | `hu_sawicki` | `fR0`, `n_fR` | f(R) gravity, quasi-static | MGCAMB: 2e-3, 4e-5 |
 | `ndgp` | `omega_rc` | normal branch of DGP gravity, quasi-static | equation of the growth: 3e-4 |
-| `interacting` | `xi_ds`, `dark_exchange` | scattering of cold dark matter on dark energy, exchange of energy | dsCLASS: 1e-3, 2e-3 |
+| `bertschinger_zukin` | `beta_1`, `lambda_1`, `exp_s` | mu = (1 + beta_1 x) / (1 + x), with x = lambda_1^2 k^2 a^exp_s, and Sigma = 1 | ISiTGR: 2e-4 up to 1 /Mpc and 1e-2 at 3 /Mpc, 1e-4; equation of the growth: 7e-4 up to 3 /Mpc |
+| `bertschinger_zukin_mass` | `mu_kinf_BZmass`, `lambda_a_BZmass`, `lambda_dS_BZmass` | the same, for a length that depends on time and tends to that of a de Sitter universe | equation of the growth: 1e-4 |
+| `growth_index` | `gamma_0`, `gamma_a`, `t_k` | growth rate Omega_m(a)^gamma, on scales smaller than `t_k` times the comoving Hubble rate | ISiTGR: 1e-4, 1e-4 |
+| `binned` | `mu1` to `mu4`, `Sigma1` to `Sigma4`, `z_TGR`, `z_tw` | strengths of gravity in four bins of redshift | ISiTGR: 6e-4, 1e-3 |
+| `interacting` | `xi_ds`, `dark_exchange`, `dark_exchange_cdm`, `dark_exchange_mixed`, and these three with `_H0` | scattering of cold dark matter on dark energy, exchange of energy | dsCLASS: 1e-3, 2e-3; isitide, `dark_exchange` from -0.5 to 0.45: 1.4e-3; equation of the growth, each exchange: 2e-4 |
+| `interacting_thawing` | the same, `wp`, `wb`, without `wa_fld` | the same, with the equation of state of a scalar field that starts to move late | equation of the growth: 3e-5 |
 | `decaying` | `decay_fraction`, `decay_rate`, `decay_rate_ncdm` | decays of cold dark matter and of massive neutrinos to dark radiation | CLASS, with 300 multipoles of dark radiation: 4e-4, 9e-4 |
 | `early_dark_energy` | `f_ede`, `log10_z_c`, `theta_i`, `n_ede` | scalar field in the potential (1 - cos theta)^n | AxiCLASS: 2e-4, 8e-4 |
 
 For k < 0.002 /Mpc, scattering depends on how dark energy is described: the largest difference is 0.4% at 0.001 /Mpc.
+
+Lengths are in Mpc. The energy that dark energy gives to cold dark matter per unit of ln(a) is the sum of `dark_exchange` times its density, `dark_exchange_cdm` times that of cold dark matter, and
+`dark_exchange_mixed` times their product divided by their sum; with `_H0`, the same times H0 / H. When this energy follows the perturbations of cold dark matter, dark energy, which stays smooth, flows
+towards them, such that the total energy is conserved.
+
+`background.growth_coefficients` and, for theories of gravity, `background.diagnostics['quasi_static']` give the equation of the growth of cold dark matter and baryons inside the horizon.
 
 Time in ms on an A100, in the same conditions as above (2026-12-28), for one cosmology, then for each cosmology of a batch of 64. On the GPU, spectra are within 6e-5 of those of the CPU, except P(k) with
 early dark energy, 2e-4, since steps are chosen on each device.

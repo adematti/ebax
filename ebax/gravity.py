@@ -1,6 +1,12 @@
 """Theories of gravity: Horndeski theories, with the full equation of their scalar field, and strengths of gravity that depend on time and scale.
 
 Each function takes the parameters and the background, whose expansion is that of dark energy with the chosen density, and returns columns of include/ebax/columns.h.
+
+They also return as diagnostics the strength of gravity well inside the horizon, 'quasi_static': the functions (h_1, D_0, N_3, N_5) of ln(a), shape (4, len(LNA)), of
+
+mu = h_1 (D_0 + N_5 k^2) / (D_0 + N_3 k^2), with k in 1/Mpc.
+
+It is exact for the theories given by their strengths, and the quasi-static limit (Pace et al. 2019, arXiv:1902.06978) of Horndeski theories.
 """
 import jax.numpy as jnp
 import numpy as np
@@ -35,7 +41,11 @@ def horndeski(background, alpha_K, alpha_B, alpha_M, mass2):
                'E_FIELD_RATE': 0.5 * alpha_B, 'E_FIELD': 0.5 * alpha_B - dark + matter * (inverse_mass - 1.), 'FIELD_GROWTH': 1. + growth,
                'RATE_FRICTION': 8. * lambda7 / total, 'RATE_FIELD': 8. * lambda8 / total, 'RATE_GRADIENT': 2. * sound_speed2 / (total * aH2),
                'RATE_CONTRAST': 2. * lambda2 * inverse_mass / total, 'RATE_PRESSURE': 3. * alpha_B * inverse_mass / kinetic}
-    return columns, {'kinetic': kinetic, 'sound_speed2': sound_speed2 / kinetic}
+    # quasi-static limit: the mass of the field, times kinetic, comes from the derivative of the pressure of everything
+    slip, pressure = alpha_B + 2. * alpha_M, pressure + background.inertia_dark - background.densities['dark_energy']
+    mass = -3. * (alpha_B * (growth * alpha_M - (derivative(pressure) - 2. * pressure) / aH2) + growth * lambda2)
+    quasi_static = jnp.stack([inverse_mass, aH2 * mass, sound_speed2, (1. + alpha_M) * slip + lambda2])
+    return columns, {'kinetic': kinetic, 'sound_speed2': sound_speed2 / kinetic, 'quasi_static': quasi_static}
 
 
 def _dark_energy_fraction(background):
@@ -70,11 +80,17 @@ def strengths(background, force, curvature, force_transition=0., curvature_trans
     """
     aH2, ones = background.aH**2, jnp.ones_like(background.aH)
     force, curvature, force_transition, curvature_transition, inverse_scale2 = (value * ones for value in [force, curvature, force_transition, curvature_transition, inverse_scale2])
-    shift = curvature_transition * derivative(jnp.log(inverse_scale2))
+    shift = curvature_transition * derivative(jnp.log(jnp.maximum(inverse_scale2, 1e-100)))
     return {'TRANSITION': inverse_scale2, 'CURVATURE_STRENGTH': curvature, 'CURVATURE_STRENGTH_T': curvature_transition, 'FORCE_STRENGTH': force, 'FORCE_STRENGTH_T': force_transition,
             'STRENGTH_GROWTH': derivative(curvature), 'STRENGTH_GROWTH_T': derivative(curvature_transition) - shift, 'STRENGTH_GROWTH_T2': shift,
             'MATTER_INERTIA': background.inertia / aH2, 'TOTAL_INERTIA': (background.inertia + background.inertia_dark) / aH2,
-            'SCREENING': 3. * curvature * background.inertia, 'SCREENING_T': 3. * curvature_transition * background.inertia}, {}
+            'SCREENING': 3. * curvature * background.inertia, 'SCREENING_T': 3. * curvature_transition * background.inertia}, {
+            'quasi_static': jnp.stack([force + force_transition, ones, inverse_scale2, inverse_scale2 * force / (force + force_transition)])}
+
+
+def scalar_tensor(background, force, force_transition=0., inverse_scale2=1.):
+    """Strengths of gravity of theories where light is deflected as in general relativity (Sigma = 1): the strengths for Psi and Phi have opposite differences to 1."""
+    return strengths(background, force, 2. - force, force_transition, -force_transition, inverse_scale2)
 
 
 def mu_sigma(params, background):
@@ -93,7 +109,7 @@ def hu_sawicki(params, background):
     curvature = matter * jnp.exp(-3. * LNA) + 4. * dark
     mass2 = unit * curvature * (curvature / (matter + 4. * dark))**(power - 1.) / ((power - 1.) * params['fR0'])
     # a third of the force of gravity is added within the Compton wavelength
-    return strengths(background, 4. / 3., 2. / 3., -1. / 3., 1. / 3., np.exp(-2. * LNA) / mass2)
+    return scalar_tensor(background, 4. / 3., -1. / 3., np.exp(-2. * LNA) / mass2)
 
 
 def ndgp(params, background):
@@ -102,4 +118,45 @@ def ndgp(params, background):
     hubble2 = background.aH**2 * np.exp(-2. * LNA) / unit
     growth = -(background.inertia + background.inertia_dark) / background.aH**2  # H' / H
     beta = 1. + jnp.sqrt(hubble2 / params['omega_rc']) * (1. + growth / 3.)
-    return strengths(background, 1. + 1. / (3. * beta), 1. - 1. / (3. * beta))
+    return scalar_tensor(background, 1. + 1. / (3. * beta))
+
+
+def bertschinger_zukin(params, background):
+    """mu = (1 + beta_1 x) / (1 + x), with x = lambda_1^2 k^2 a^exp_s (Bertschinger & Zukin 2008), and Sigma = 1. The length lambda_1 is in Mpc."""
+    return scalar_tensor(background, params['beta_1'], 1. - params['beta_1'], params['lambda_1']**2 * jnp.exp(params['exp_s'] * LNA))
+
+
+def bertschinger_zukin_mass(params, background):
+    """The same with the mass of a scalar field that depends on time (arXiv:2208.10508): x = (lambda_a lambda_dS k / (a D))^2, with D = lambda_dS / a^3 + lambda_a, and mu = mu_kinf for large x.
+
+    The lengths lambda_a and lambda_dS are in Mpc. If they have opposite signs, the mass vanishes at some time, when mu = mu_kinf at all scales.
+    """
+    length2 = (params['lambda_a_BZmass'] * params['lambda_dS_BZmass'])**2
+    mass2 = (params['lambda_dS_BZmass'] * np.exp(-2. * LNA) + params['lambda_a_BZmass'] * np.exp(LNA))**2
+    return scalar_tensor(background, params['mu_kinf_BZmass'], 1. - params['mu_kinf_BZmass'], length2 / jnp.maximum(mass2, 1e-10 * length2 + 1e-30))
+
+
+def growth_index(params, background):
+    """mu for which matter grows at the rate Omega_m(a)^gamma, with gamma = gamma_0 + gamma_a (1 - a), without radiation and at all scales or, if t_k is not 0, well below the scale
+    aH / t_k: mu - 1 is then multiplied by k^2 / (k^2 + (t_k aH)^2). Sigma = 1.
+    """
+    scale_factor, densities = np.exp(LNA), background.densities
+    matter = densities['cdm'] + densities['baryon'] + densities['massive_neutrino']
+    fraction = matter / (matter + densities['dark_energy'])
+    growth = -1.5 * (matter + background.inertia_dark) / (matter + densities['dark_energy'])  # H' / H
+    gamma = params['gamma_0'] + params['gamma_a'] * (1. - scale_factor)
+    force = 2. / 3. * fraction**(gamma - 1.) * (fraction**gamma + 2. + growth - gamma * (3. + 2. * growth) - params['gamma_a'] * scale_factor * jnp.log(fraction))
+    return scalar_tensor(background, force, 1. - force, 1. / ((params['t_k']**2 + 1e-10) * background.aH**2))
+
+
+def binned(params, background):
+    """mu and Sigma constant in four bins of redshift, of the same width up to z_TGR, with transitions of width z_tw between them; general relativity before."""
+    redshift = np.exp(-LNA) - 1.
+
+    def function(name):
+        values = [params[f'{name}{number}'] for number in range(1, 5)] + [1.]
+        steps = [jnp.tanh((redshift - number * params['z_TGR'] / 4.) / params['z_tw']) for number in range(1, 5)]
+        return 0.5 * (1. + values[0]) + 0.5 * sum((after - before) * step for before, after, step in zip(values[:-1], values[1:], steps))
+
+    force = function('mu')
+    return strengths(background, force, 2. * function('Sigma') - force)

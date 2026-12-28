@@ -14,8 +14,9 @@ def cumulative_integral(values):
 
 
 def derivative(values):
-    """Derivative of ``values`` with respect to ln(a) along the first axis, from finite differences."""
-    return jnp.concatenate([values[1:2] - values[0:1], 0.5 * (values[2:] - values[:-2]), values[-1:] - values[-2:-1]]) / SPACING
+    """Derivative of ``values`` with respect to ln(a) along the first axis, from finite differences of the second order."""
+    first, last = -1.5 * values[:1] + 2. * values[1:2] - 0.5 * values[2:3], 1.5 * values[-1:] - 2. * values[-2:-1] + 0.5 * values[-3:-2]
+    return jnp.concatenate([first, 0.5 * (values[2:] - values[:-2]), last]) / SPACING
 
 
 def interpolate(x, nodes, values):

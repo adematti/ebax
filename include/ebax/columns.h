@@ -72,7 +72,8 @@ enum Option : unsigned {
     X(FLUX_CDM, -1, INTERACTION)       /* g_c / aH */ \
     X(DARK_DRAG, 0, INTERACTION)       /* rate at which cold dark matter loses its velocity relative to dark energy, relative to aH */ \
     X(DARK_PUSH, 1, INTERACTION)       /* the same divided by g_x+ of dark energy */ \
-    X(DARK_EXCHANGE, 0, INTERACTION)   /* rate at which dark energy adds to cold dark matter, relative to aH */ \
+    X(DARK_EXCHANGE, 0, INTERACTION)   /* rate at which dark energy adds to cold dark matter, relative to aH, what is as dense everywhere */ \
+    X(DARK_SUPPLY, -2, INTERACTION)    /* the same for what is as dense as cold dark matter, times g_c */ \
     /* Decays: densities are relative to that of one massless neutrino, g_1. For each momentum bin of massive neutrinos: the fraction that did not decay, the change of the */ \
     /* response to the metric, and the emission of dark radiation, for its multipoles 0 to 2. */ \
     X(DENSITY_DARK_RADIATION, 0, DECAY)   /* g_1 / aH^2 */ \
@@ -97,6 +98,7 @@ enum Option : unsigned {
     X(DARK_RESPONSE, FLUID, UNIT, 1., DARK_SCALE2, INVERSE_RATE2) \
     X(DARK_SUPPRESSION, FLUID, INVERSE_RATE2, 1., 3., INERTIA) \
     X(DARK_SUPPRESSION_CURVED, CURVATURE, CURVATURE_DENSITY, 1., 3., INERTIA) \
+    X(DARK_SUPPLY_FLUX, INTERACTION, DARK_SUPPLY, 1., 3., INERTIA) \
     X(INVERSE_LAPLACIAN, CURVATURE, UNIT, 1., -3., CURVATURE_SQUARE)            /* k^2 / (k^2 - 3 K) */ \
     X(RATE2_CURVED, CURVATURE, RATE2, 1., -3., CURVATURE_SQUARE)                /* aH^2 / (k^2 - 3 K) */ \
     X(CURVATURE_RATIO, CURVATURE, CURVATURE_SQUARE, 1., -3., CURVATURE_SQUARE)  /* K / (k^2 - 3 K) */ \

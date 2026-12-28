@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .background import CONTENTS, Background, linear_equation_of_state, primordial_spectrum
+from .background import CONTENTS, Background, primordial_spectrum
 from .grid import LNA, interpolate
 from .harmonic import LineOfSight, Sampling
 from .interpolation import PiecewiseChebyshev, extrapolate
@@ -82,7 +82,7 @@ class Model:
         'minimal' for massless neutrinos and a cosmological constant, 'extended' for massive neutrinos and dark energy, or another one of ``background.CONTENTS``.
     dark_energy : callable, optional
         Density of dark energy relative to today, function of the dictionary of parameters and of ln(a). It must be smooth, but can cross 0, and depend on parameters
-        that are only given in ``fiducial``. The default is that of the equation of state w0_fld + wa_fld (1 - a).
+        that are only given in ``fiducial``. The default is that of the content: for most of them, the equation of state is w0_fld + wa_fld (1 - a).
     tolerance : float, optional
         Relative tolerance on the perturbations.
     precision : str, optional
@@ -94,12 +94,12 @@ class Model:
     sampling : Sampling, optional
         Precision of the CMB spectra.
     """
-    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, variations=None, content='minimal', dark_energy=linear_equation_of_state, tolerance=1e-3, precision='standard', switches=PhaseSwitches(),
+    def __init__(self, k=np.geomspace(1e-3, 10., 100), fiducial=None, variations=None, content='minimal', dark_energy=None, tolerance=1e-3, precision='standard', switches=PhaseSwitches(),
                  ell_max=None, lensing=True, sampling=Sampling()):
         if not jax.config.jax_enable_x64: raise RuntimeError("ebax needs jax.config.update('jax_enable_x64', True)")
         fiducial = fiducial or {}
         self.content, self.dark_energy, self.fiducial = content, dark_energy, CONTENTS[content].parameters
-        if dark_energy is not linear_equation_of_state: self.fiducial = self.fiducial | fiducial
+        if dark_energy is not None: self.fiducial = self.fiducial | fiducial
         self.fiducial = self.update(fiducial)
         self.precision = precision
         background = Background.compute(self.fiducial, content, dark_energy)
@@ -117,7 +117,7 @@ class Model:
             if lensing: self.lensed_spectra = LensedSpectra(ell_max, self.line_of_sight.multipoles)
             k = self.line_of_sight.wavenumbers.nodes
             tolerance = np.where(k > max(sampling.k_edges[-1], self.k.max()), sampling.tolerance_lensing, tolerance)
-        self.grid = StepGrid(k, background, thermodynamics, variations=others, tolerance=tolerance, switches=switches, interpolated=ell_max is not None)
+        self.grid = StepGrid(k, background, thermodynamics, variations=others, tolerance=tolerance, switches=switches, interpolated=ell_max is not None, resolution=CONTENTS[content].resolution)
 
     def update(self, params):
         """All parameters, from those that differ from the fiducial ones."""
