@@ -1,0 +1,22 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12", "jax>=0.5"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "ebax"
+version = "0.1.0"
+description = "Another Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers"
+authors = [{name = "Arnaud de Mattia"}]
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["jax>=0.5", "numpy", "scipy"]
+classifiers = ["Programming Language :: Python :: 3"]
+
+[project.optional-dependencies]
+examples = ["matplotlib", "pyclass @ git+https://github.com/adematti/pyclass"]
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.19"
+cmake.build-type = "Release"
+wheel.packages = ["ebax"]

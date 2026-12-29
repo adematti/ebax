@@ -9,6 +9,13 @@ static ffi::Error field(Input<double> parameters, Input<double> species, Output<
     });
 }
 
+static ffi::Error field_tangent(Input<double> parameters, Input<double> species, Input<double> output, Input<double> parameters_dot, Input<double> species_dot, Output<double> output_dot,
+                                double start, double spacing) {
+    return call_scalar_field_tangent(parameters, species, output, parameters_dot, species_dot, output_dot, start, spacing, [](const auto &call) {
+        return parallel_for(call.size(), [&](size_t item) {call.run(item);});
+    });
+}
+
 static ffi::Error field_adjoint(Input<double> parameters, Input<double> species, Input<double> output, Input<double> output_bar, Output<double> parameters_bar,
                                 Output<double> species_bar, Output<double> jacobians, double start, double spacing) {
     clear<double>(species_bar);
@@ -20,4 +27,5 @@ static ffi::Error field_adjoint(Input<double> parameters, Input<double> species,
 }
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_scalar_field, field, EBAX_BIND_SCALAR_FIELD());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_scalar_field_tangent, field_tangent, EBAX_BIND_SCALAR_FIELD_TANGENT());
 XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_scalar_field_adjoint, field_adjoint, EBAX_BIND_SCALAR_FIELD_ADJOINT());

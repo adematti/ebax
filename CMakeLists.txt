@@ -2,7 +2,10 @@ cmake_minimum_required(VERSION 3.19)
 project(ebax LANGUAGES CXX)
 
 option(EBAX_BUILD_CUDA "Build the CUDA backend" ON)
-set(EBAX_CONTENTS Minimal Extended Curved Horndeski Modified Interacting Decaying Oscillating CACHE STRING "Contents of the universe to compile, among those at the end of include/ebax/content.h")
+set(EBAX_CONTENTS Minimal Base Curved Horndeski Modified Interacting Decaying Oscillating CACHE STRING "Contents of the universe to compile, among those at the end of include/ebax/content.h")
+set(EBAX_JOBS 4 CACHE STRING "Number of files compiled at the same time by Ninja, that pip uses: each takes up to 5 GB of memory")
+set_property(GLOBAL PROPERTY JOB_POOLS compile=${EBAX_JOBS})
+set(CMAKE_JOB_POOL_COMPILE compile)
 
 # Layout: include/ebax holds the equations and the integrator, compiled for both backends; cpu/ and cuda/ only hold the loops over threads.
 if(NOT CMAKE_BUILD_TYPE)
@@ -30,7 +33,8 @@ function(add_backend backend extension)
         foreach(precision standard double)
             string(TOLOWER ${content}_${precision} suffix)
             set(objects ebax_${backend}_perturbations_${suffix})
-            add_library(${objects} OBJECT ${backend}/src/perturbations.${extension} ${backend}/src/perturbations_adjoint.${extension})
+            add_library(${objects} OBJECT ${backend}/src/perturbations.${extension} ${backend}/src/perturbations_adjoint.${extension}
+                        ${backend}/src/perturbations_tangent.${extension})
             target_compile_definitions(${objects} PRIVATE EBAX_CONTENT=${content} EBAX_SUFFIX=${suffix} EBAX_DOUBLE=$<STREQUAL:${precision},double>)
             list(APPEND targets ${objects})
         endforeach()

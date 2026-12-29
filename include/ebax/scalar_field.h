@@ -94,6 +94,21 @@ struct Expansion {
     }
 };
 
+// The same with the derivatives of the densities in ``tangent``, along the last direction of the numbers
+struct DirectedExpansion : Expansion {
+    Expansion tangent;
+
+    HOSTDEVICE DirectedExpansion(const Expansion &expansion, const Expansion &tangent) : Expansion(expansion), tangent(tangent) {}
+
+    template <int N>
+    HOSTDEVICE void load(int row, Dual<N> (*values)[NSPECIES]) const {
+        Expansion::load(row, values);
+        for (int point = 0; point < NPOINTS; point++) {
+            for (int i = 0; i < NSPECIES; i++) values[point][i].slope[N - 1] = tangent.at(row, point)[i];
+        }
+    }
+};
+
 // Largest value, and its time, of a function known at three times, the first one being ``time``
 template <typename Number>
 HOSTDEVICE void maximum(const Number *values, double time, double step, Number *peak) {
@@ -102,13 +117,15 @@ HOSTDEVICE void maximum(const Number *values, double time, double step, Number *
     peak[TIME] = time + step * (1. + offset);
 }
 
-// Largest ratio of the field to everything else, and its time, with their derivatives with respect to the unknowns. Returns the first of the three steps around it.
-HOSTDEVICE int find_peak(const double *parameters, const double *unknowns, const Expansion &expansion, int nsteps, Dual<NUNKNOWNS> *peak) {
-    using Number = Dual<NUNKNOWNS>;
+// Largest ratio of the field to everything else, and its time, with their derivatives with respect to the unknowns, the first directions of the numbers. Returns the first of the three
+// steps around it.
+template <typename Number, class ExpansionType>
+HOSTDEVICE int find_peak(const Number *parameters, const double *unknowns, const ExpansionType &expansion, int nsteps, Number *peak) {
     const auto field = Field<Number>::from_logarithms(Number::variable(unknowns[LOG_MASS2], LOG_MASS2), Number::variable(unknowns[LOG_SCALE2], LOG_SCALE2), parameters[POWER]);
     Number species[NPOINTS][NSPECIES], y[NVARIABLES], ratios[3], largest[3];
-    field.initial_state(parameters[ANGLE], expansion.at(0)[DENSITY], y);
-    ratios[1] = ratios[2] = field.ratio(expansion.at(0)[DENSITY], y);
+    expansion.load(0, species);
+    field.initial_state(parameters[ANGLE], species[0][DENSITY], y);
+    ratios[1] = ratios[2] = field.ratio(species[0][DENSITY], y);
     int position = 1;
     for (int i = 0; i < 3; i++) largest[i] = Number(0.);  // the result is not a number if the field does not move before today
     for (int row = 0; row < nsteps; row++) {
@@ -127,10 +144,16 @@ HOSTDEVICE int find_peak(const double *parameters, const double *unknowns, const
     return position;
 }
 
+HOSTDEVICE int find_peak(const double *parameters, const double *unknowns, const Expansion &expansion, int nsteps, Dual<NUNKNOWNS> *peak) {
+    Dual<NUNKNOWNS> constants[NPARAMETERS];
+    for (int i = 0; i < NPARAMETERS; i++) constants[i] = Dual<NUNKNOWNS>(parameters[i]);
+    return find_peak(constants, unknowns, expansion, nsteps, peak);
+}
+
 // Differences to the wanted ratio, in logarithm, and time
-template <typename Number>
-HOSTDEVICE void residuals(const double *parameters, const Number *peak, Number *out) {
-    out[FRACTION] = precise_log(peak[FRACTION]) - log(parameters[FRACTION] / (1. - parameters[FRACTION]));
+template <typename Parameter, typename Number>
+HOSTDEVICE void residuals(const Parameter *parameters, const Number *peak, Number *out) {
+    out[FRACTION] = precise_log(peak[FRACTION]) - precise_log(parameters[FRACTION] / (1. - parameters[FRACTION]));
     out[TIME] = peak[TIME] - parameters[TIME];
 }
 
@@ -155,18 +178,46 @@ HOSTDEVICE void solve(const double *parameters, const Expansion &expansion, int 
     }
 }
 
-// output: the unknowns, then theta and theta' at the start of each step and at the end
-HOSTDEVICE void integrate(const double *parameters, const Expansion &expansion, int nsteps, double *output) {
-    solve(parameters, expansion, nsteps, output);
-    const auto field = Field<double>::from_logarithms(output[LOG_MASS2], output[LOG_SCALE2], parameters[POWER]);
-    double species[NPOINTS][NSPECIES], y[NVARIABLES];
-    field.initial_state(parameters[ANGLE], expansion.at(0)[DENSITY], y);
+// theta and theta' at the start of each step and at the end, or their derivatives for numbers of type Dual<1>
+template <typename Number, class ExpansionType>
+HOSTDEVICE void integrate_field(const Field<Number> &field, const Number &angle, const ExpansionType &expansion, int nsteps, double *rows) {
+    Number species[NPOINTS][NSPECIES], y[NVARIABLES];
+    expansion.load(0, species);
+    field.initial_state(angle, species[0][DENSITY], y);
     for (int row = 0; row <= nsteps; row++) {
-        for (int i = 0; i < NVARIABLES; i++) output[NUNKNOWNS + row * NVARIABLES + i] = y[i];
+        for (int i = 0; i < NVARIABLES; i++) rows[row * NVARIABLES + i] = kept(y[i]);
         if (row == nsteps) break;
         expansion.load(row, species);
         field.take_step(species, expansion.step(), y);
     }
+}
+
+// output: the unknowns, then theta and theta' at the start of each step and at the end
+HOSTDEVICE void integrate(const double *parameters, const Expansion &expansion, int nsteps, double *output) {
+    solve(parameters, expansion, nsteps, output);
+    integrate_field(Field<double>::from_logarithms(output[LOG_MASS2], output[LOG_SCALE2], parameters[POWER]), parameters[ANGLE], expansion, nsteps, output + NUNKNOWNS);
+}
+
+// Derivative of the output of integrate, for those of the parameters and of the densities, in ``tangent``
+HOSTDEVICE void integrate_tangent(const double *parameters, const double *parameters_dot, const Expansion &expansion, const Expansion &tangent, int nsteps, const double *output,
+                                  double *output_dot) {
+    // The unknowns are such that the residuals are 0. The last direction is that of the parameters and of the densities.
+    constexpr int DIRECTION = NUNKNOWNS;
+    using Number = Dual<NUNKNOWNS + 1>;
+    const DirectedExpansion directed_expansion(expansion, tangent);
+    Number directed_parameters[NPARAMETERS], peak[2], residual[2];
+    for (int i = 0; i < NPARAMETERS; i++) {
+        directed_parameters[i] = Number(parameters[i]);
+        directed_parameters[i].slope[DIRECTION] = parameters_dot[i];
+    }
+    find_peak(directed_parameters, output, directed_expansion, nsteps, peak);
+    residuals(directed_parameters, peak, residual);
+    const double *a = residual[0].slope, *b = residual[1].slope, determinant = a[0] * b[1] - a[1] * b[0];
+    output_dot[LOG_MASS2] = (a[1] * b[DIRECTION] - b[1] * a[DIRECTION]) / determinant;
+    output_dot[LOG_SCALE2] = (b[0] * a[DIRECTION] - a[0] * b[DIRECTION]) / determinant;
+    const auto field = Field<Dual<1>>::from_logarithms(directed(output[LOG_MASS2], output_dot[LOG_MASS2]), directed(output[LOG_SCALE2], output_dot[LOG_SCALE2]),
+                                                       directed(parameters[POWER], parameters_dot[POWER]));
+    integrate_field(field, directed(parameters[ANGLE], parameters_dot[ANGLE]), directed_expansion, nsteps, output_dot + NUNKNOWNS);
 }
 
 // As for recombination, the derivatives of each step with respect to its inputs are computed in parallel, then combined by sweeps from the last step to the first one.

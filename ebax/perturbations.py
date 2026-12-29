@@ -17,15 +17,16 @@ from .thermodynamics import BEFORE_REIONIZATION
 ETA, DELTA_CDM, DELTA_B, THETA_B = range(4)
 
 
-def coefficients(background, thermodynamics):
-    """Coefficients of the equations, declared in include/ebax/content.h, for the solver of this background.
+def coefficients(thermodynamics):
+    """Coefficients of the equations, declared in include/ebax/content.h, for the solver of this cosmology.
 
     Returns
     -------
     values, slopes : array
         The coefficients, without the powers of k, and their derivatives with respect to ln(a), of shape (len(LNA), number of coefficients).
     """
-    solver, densities, aH, opacity, curvature = solvers.CONTENTS[background.solver], background.densities, background.aH, thermodynamics.opacity, background.curvature
+    background, opacity = thermodynamics.background, thermodynamics.opacity
+    solver, densities, aH, curvature = solvers.CONTENTS[background.solver], background.densities, background.aH, background.curvature
     drag = 4. * densities['g'] / (3. * densities['b']) * opacity
     # those of the solver are selected at the end
     coefficients = {'INVERSE_AH': 1. / aH, 'INVERSE_AH2': 1. / aH**2, 'SCATTERING': opacity / aH, 'INVERSE_TAU': 1. / (aH * background.tau),
@@ -47,7 +48,7 @@ def coefficients(background, thermodynamics):
     return values, derivative(values)
 
 
-def initial_conditions(k, background, thermodynamics):
+def initial_conditions(k, thermodynamics):
     """Adiabatic initial conditions (Ma & Bertschinger 1995, with the terms of curvature), for a unit curvature perturbation.
 
     Returns
@@ -57,6 +58,7 @@ def initial_conditions(k, background, thermodynamics):
     initial : array
         State at that time, of shape (len(k), number of variables).
     """
+    background = thermodynamics.background
     solver, densities, early = solvers.CONTENTS[background.solver], background.densities, slice(BEFORE_REIONIZATION)
     start = jnp.minimum(interpolate(0.05 / k, background.tau, LNA), interpolate(0.0015, background.aH[early] / thermodynamics.opacity[early], LNA[early]))
     start = jax.lax.stop_gradient(start)
@@ -96,15 +98,13 @@ class Perturbations:
     values: jax.Array  # of shape (number of wavenumbers, number of steps, len(solvers.STEP_NODES), 7 or 8)
 
     @classmethod
-    def compute(cls, background, thermodynamics, grid, precision='standard', clip=False):
+    def compute(cls, thermodynamics, grid, precision='standard', clip=False):
         """Integrate the equations.
 
         Parameters
         ----------
-        background : Background
-            Expansion.
         thermodynamics : Thermodynamics
-            Thermal history.
+            Thermal history, with the expansion.
         grid : steps.StepGrid
             Wavenumbers, and time steps.
         precision : str, optional
@@ -112,10 +112,11 @@ class Perturbations:
         clip : bool, optional
             Outside the domain of validity of the theory (``background.diagnostics['violation']`` > 0), give the perturbations of another theory, inside, instead of nan.
         """
-        values, slopes = (array.astype(solvers.PRECISIONS[precision]) for array in coefficients(background, thermodynamics))
+        background = thermodynamics.background
+        values, slopes = (array.astype(solvers.PRECISIONS[precision]) for array in coefficients(thermodynamics))
         k = jnp.asarray(grid.wavenumbers(background))
-        start, initial = initial_conditions(k, background, thermodynamics)
-        step_ends = grid.step_ends(start, background, thermodynamics)
+        start, initial = initial_conditions(k, thermodynamics)
+        step_ends = grid.step_ends(start, thermodynamics)
         output = solvers.perturbations(background.solver, precision, k, values, slopes, start, initial, step_ends, jnp.asarray(grid.phase_ends, dtype=jnp.int32))
         if not clip and 'violation' in background.diagnostics: output = jnp.where(background.diagnostics['violation'] > 0., jnp.nan, output)
         return cls(lna=jnp.concatenate([start[:, None], step_ends], axis=1), values=output)

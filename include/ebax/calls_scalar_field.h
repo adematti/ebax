@@ -11,8 +11,9 @@ struct ScalarFieldInputs {
     const double *parameters, *species;
 
     HOSTDEVICE const double *parameters_of(size_t ibatch) const {return parameters + ibatch * scalar_field::NPARAMETERS;}
-    HOSTDEVICE scalar_field::Expansion expansion(size_t ibatch) const {
-        return {species + ibatch * table_size * scalar_field::NSPECIES, times.start, times.spacing, table_size - 1 - nsteps * scalar_field::STRIDE};
+    HOSTDEVICE scalar_field::Expansion expansion(size_t ibatch) const {return expansion(ibatch, species);}
+    HOSTDEVICE scalar_field::Expansion expansion(size_t ibatch, const double *densities) const {
+        return {densities + ibatch * table_size * scalar_field::NSPECIES, times.start, times.spacing, table_size - 1 - nsteps * scalar_field::STRIDE};
     }
     HOSTDEVICE size_t output_size() const {return scalar_field::NUNKNOWNS + (nsteps + 1) * scalar_field::NVARIABLES;}
 
@@ -41,6 +42,20 @@ struct ScalarFieldCall {
     HOSTDEVICE size_t size() const {return inputs.nbatch;}
 
     HOSTDEVICE void run(size_t item) const {scalar_field::integrate(inputs.parameters_of(item), inputs.expansion(item), inputs.nsteps, output + item * inputs.output_size());}
+};
+
+struct ScalarFieldTangentCall {
+    ScalarFieldInputs inputs;
+    const double *output, *parameters_dot, *species_dot;
+    double *output_dot;
+
+    HOSTDEVICE size_t size() const {return inputs.nbatch;}
+
+    HOSTDEVICE void run(size_t item) const {
+        const size_t first = item * inputs.output_size();
+        scalar_field::integrate_tangent(inputs.parameters_of(item), parameters_dot + item * scalar_field::NPARAMETERS, inputs.expansion(item), inputs.expansion(item, species_dot), inputs.nsteps,
+                                        output + first, output_dot + first);
+    }
 };
 
 struct ScalarFieldAdjointCall {
@@ -82,6 +97,22 @@ ffi::Error call_scalar_field(Input<double> parameters, Input<double> species, Ou
 }
 
 template <class Launch>
+ffi::Error call_scalar_field_tangent(Input<double> parameters, Input<double> species, Input<double> output, Input<double> parameters_dot, Input<double> species_dot, Output<double> output_dot,
+                                     double start, double spacing, Launch launch) {
+    ScalarFieldTangentCall call;
+    const ffi::Error error = call.inputs.set(parameters, species, output.dimensions(), {start, spacing});
+    if (!error.success()) return error;
+    const size_t output_size = call.size() * call.inputs.output_size();
+    if (output.element_count() != output_size || parameters_dot.element_count() != parameters.element_count() || species_dot.element_count() != species.element_count()
+        || output_dot->element_count() != output_size) return ffi::Error::InvalidArgument("unexpected size of the output");
+    call.output = output.typed_data();
+    call.parameters_dot = parameters_dot.typed_data();
+    call.species_dot = species_dot.typed_data();
+    call.output_dot = output_dot->typed_data();
+    return launch(call);
+}
+
+template <class Launch>
 ffi::Error call_scalar_field_adjoint(Input<double> parameters, Input<double> species, Input<double> output, Input<double> output_bar, Output<double> parameters_bar,
                                      Output<double> species_bar, Output<double> jacobians, double start, double spacing, Launch launch) {
     ScalarFieldAdjointCall call;
@@ -109,3 +140,7 @@ ffi::Error call_scalar_field_adjoint(Input<double> parameters, Input<double> spe
     ebax::ffi::Ffi::Bind() CONTEXT \
         .Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>() \
         .Ret<ebax::Input<double>>().Ret<ebax::Input<double>>().Ret<ebax::Input<double>>().Attr<double>("start").Attr<double>("spacing")
+#define EBAX_BIND_SCALAR_FIELD_TANGENT(CONTEXT) \
+    ebax::ffi::Ffi::Bind() CONTEXT \
+        .Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>() \
+        .Ret<ebax::Input<double>>().Attr<double>("start").Attr<double>("spacing")

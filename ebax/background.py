@@ -12,6 +12,7 @@ import numpy as np
 
 from . import constants, dark_sector, scalar_field, solvers
 from .grid import LNA, cumulative_integral
+from .interpolation import interpolate
 from .models import MODELS
 
 
@@ -65,7 +66,7 @@ class MassiveNeutrinos:
 @jax.tree_util.register_dataclass
 @dataclass
 class Background:
-    """Functions of ln(a) on the grid :data:`grid.LNA`, in units of Mpc.
+    """Expansion: attributes are functions of ln(a) on the grid :data:`grid.LNA`, and methods are functions of redshift, a number or an array. Lengths are in Mpc.
 
     The diagnostics depend on the model:
 
@@ -86,17 +87,15 @@ class Background:
     diagnostics: dict = field(default_factory=dict)
 
     @classmethod
-    def compute(cls, params, model, dark_energy=None):
+    def compute(cls, params, model):
         """Compute the expansion.
 
         Parameters
         ----------
         params : dict
-            All those of ``MODELS[model].parameters``.
+            All those of ``MODELS[model].params``.
         model : str
             One of :data:`models.MODELS`.
-        dark_energy : callable, optional
-            Density of dark energy relative to today, function of ``params`` and ln(a). The default is that of the model. The model 'minimal' has a cosmological constant.
         """
         scale_factor = np.exp(LNA)
         unit = 1.5 * constants.hubble**2  # 4 pi G a^2 rho = unit * omega * a^2, for a density rho = omega * constants.critical_density
@@ -117,8 +116,7 @@ class Background:
         # Dark energy: density relative to today, and its derivative with respect to ln(a)
         de_ratio, de_slope = jnp.ones_like(LNA), jnp.zeros_like(LNA)
         if model != 'minimal':
-            dark_energy = partial(dark_energy or MODELS[model].dark_energy, params)
-            de_ratio, de_slope = jax.jvp(dark_energy, (jnp.asarray(LNA),), (jnp.ones_like(LNA),))
+            de_ratio, de_slope = jax.jvp(partial(MODELS[model].dark_energy, params), (jnp.asarray(LNA),), (jnp.ones_like(LNA),))
 
         def hubble_rate(densities): return jnp.sqrt(2. / 3. * sum(densities.values()) - curvature)
 
@@ -194,10 +192,42 @@ class Background:
         dilution = fraction_cdm * self.coefficients.get('DARK_EXCHANGE', jnp.zeros_like(LNA))
         return jnp.stack([friction, density_cb / self.aH**2, dilution])
 
+    def at_z(self, z, values):
+        """Interpolate at redshift ``z`` a function of ln(a) on the grid."""
+        return interpolate(-jnp.log1p(jnp.asarray(z, dtype='f8')), LNA, values)
+
+    def efunc(self, z):
+        """Hubble rate, relative to today."""
+        return (1. + jnp.asarray(z)) * self.at_z(z, self.aH) / self.aH[-1]
+
+    def hubble_function(self, z):
+        """Hubble rate, in km/s/Mpc."""
+        return 100. * self.aH[-1] / constants.hubble * self.efunc(z)
+
+    def time(self, z):
+        """Age of the universe, in Gyr."""
+        return constants.megaparsec / constants.light / constants.gigayear * self.at_z(z, cumulative_integral(np.exp(LNA) / self.aH))
+
+    def comoving_radial_distance(self, z):
+        """Comoving distance along the line of sight, in Mpc."""
+        return self.tau[-1] - self.at_z(z, self.tau)
+
+    def comoving_transverse_distance(self, z):
+        """Comoving size of an object, divided by the angle under which it is seen, in Mpc: the radial distance if the universe is flat."""
+        return self.radius(self.comoving_radial_distance(z))
+
+    def angular_diameter_distance(self, z):
+        """Size of an object, divided by the angle under which it is seen, in Mpc."""
+        return self.comoving_transverse_distance(z) / (1. + jnp.asarray(z))
+
+    def luminosity_distance(self, z):
+        """Distance, in Mpc, for which the flux of a source is its luminosity divided by 4 pi times its square."""
+        return self.comoving_transverse_distance(z) * (1. + jnp.asarray(z))
+
     @property
     def curved(self):
         """Whether the curvature is a parameter of the model."""
-        return 'omega_k' in MODELS[self.model].parameters
+        return 'omega_k' in MODELS[self.model].params
 
     def radius(self, distance):
         """Comoving angular diameter distance at the comoving distance ``distance``, both in Mpc: sin(sqrt(K) distance) / sqrt(K), or sinh(sqrt(-K) distance) / sqrt(-K)."""

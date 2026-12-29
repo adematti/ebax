@@ -2,6 +2,7 @@
 // Calls of the integration of the perturbations from JAX, see calls.h
 #include "adjoint.h"
 #include "calls.h"
+#include "tangent.h"
 
 namespace ebax {
 
@@ -11,6 +12,7 @@ struct PerturbationsInputs {
     using Content = ContentType;
     using Integration = Mode<Stored, Content, DOUBLE_PHASES>;
     using Adjoint = AdjointMode<Stored, Content, DOUBLE_PHASES>;
+    using Tangent = TangentMode<Stored, Content, DOUBLE_PHASES>;
     static constexpr int NCOEFFICIENTS = Content::NCOEFFICIENTS, STATE_SIZE = Integration::STATE_SIZE, STEP_NOUTPUTS = Integration::STEP_NOUTPUTS;
 
     int nbatch, nmodes, max_steps, table_size;
@@ -121,6 +123,36 @@ struct PerturbationsAdjointCall {
     }
 };
 
+template <class Inputs>
+struct PerturbationsTangentCall {
+    using Stored = typename Inputs::Stored;
+    static constexpr int STATE_SIZE = Inputs::STATE_SIZE, STEP_NOUTPUTS = Inputs::STEP_NOUTPUTS;
+    Inputs inputs;
+    const Stored *values_dot, *slopes_dot;
+    const double *initial_dot;
+    Stored *output_dot;
+
+    HOSTDEVICE size_t size() const {return inputs.size();}
+
+    HOSTDEVICE void run(size_t item) const {
+        const size_t row = inputs.row(item), offset = inputs.table_offset(item);
+        typename Inputs::Tangent(inputs.mode(item), values_dot + offset, slopes_dot + offset, output_dot + row * inputs.max_steps * STEP_NOUTPUTS)
+            .run(inputs.initial + row * STATE_SIZE, initial_dot + row * STATE_SIZE);
+    }
+
+    ffi::Error set(Input<Stored> values_dot_, Input<Stored> slopes_dot_, Input<double> initial_dot_, Output<Stored> output_dot_) {
+        const size_t table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOEFFICIENTS;
+        if (values_dot_.element_count() != table_size || slopes_dot_.element_count() != table_size || initial_dot_.element_count() != size() * STATE_SIZE)
+            return ffi::Error::InvalidArgument("arrays of different batch sizes");
+        if (output_dot_->element_count() != size() * inputs.max_steps * STEP_NOUTPUTS) return ffi::Error::InvalidArgument("unexpected size of the output");
+        values_dot = values_dot_.typed_data();
+        slopes_dot = slopes_dot_.typed_data();
+        initial_dot = initial_dot_.typed_data();
+        output_dot = output_dot_->typed_data();
+        return ffi::Error::Success();
+    }
+};
+
 // Checks the arrays, then runs the loop of the backend.
 template <class Inputs, typename Stored = typename Inputs::Stored, class Launch>
 ffi::Error call_perturbations(Input<double> k, Input<Stored> values, Input<Stored> slopes, Input<double> x_start, Input<double> initial, Input<double> step_ends,
@@ -139,6 +171,16 @@ ffi::Error call_perturbations_adjoint(Input<double> k, Input<Stored> values, Inp
     PerturbationsAdjointCall<Inputs> call;
     ffi::Error error = call.inputs.set(k, values, slopes, x_start, initial, step_ends, phase_ends, {start, spacing});
     if (error.success()) error = call.set(trajectory, output_bar, values_bar, slopes_bar, initial_bar, trajectory_bar);
+    return error.success() ? launch(call) : error;
+}
+
+template <class Inputs, typename Stored = typename Inputs::Stored, class Launch>
+ffi::Error call_perturbations_tangent(Input<double> k, Input<Stored> values, Input<Stored> slopes, Input<double> x_start, Input<double> initial, Input<double> step_ends,
+                                      Input<int32_t> phase_ends, Input<Stored> values_dot, Input<Stored> slopes_dot, Input<double> initial_dot, Output<Stored> output_dot,
+                                      double start, double spacing, Launch launch) {
+    PerturbationsTangentCall<Inputs> call;
+    ffi::Error error = call.inputs.set(k, values, slopes, x_start, initial, step_ends, phase_ends, {start, spacing});
+    if (error.success()) error = call.set(values_dot, slopes_dot, initial_dot, output_dot);
     return error.success() ? launch(call) : error;
 }
 
@@ -172,3 +214,8 @@ using Inputs = PerturbationsInputs<Stored, EBAX_CONTENT, DOUBLE_PHASES>;
         .Arg<ebax::Input<double>>().Arg<ebax::Input<int32_t>>().Arg<ebax::Input<double>>().Arg<ebax::Input<ebax::Stored>>() \
         .Ret<ebax::Input<ebax::Stored>>().Ret<ebax::Input<ebax::Stored>>().Ret<ebax::Input<double>>().Ret<ebax::Input<double>>() \
         .Attr<double>("start").Attr<double>("spacing")
+#define EBAX_BIND_PERTURBATIONS_TANGENT(CONTEXT) \
+    ebax::ffi::Ffi::Bind() CONTEXT \
+        .Arg<ebax::Input<double>>().Arg<ebax::Input<ebax::Stored>>().Arg<ebax::Input<ebax::Stored>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>() \
+        .Arg<ebax::Input<double>>().Arg<ebax::Input<int32_t>>().Arg<ebax::Input<ebax::Stored>>().Arg<ebax::Input<ebax::Stored>>().Arg<ebax::Input<double>>() \
+        .Ret<ebax::Input<ebax::Stored>>().Attr<double>("start").Attr<double>("spacing")

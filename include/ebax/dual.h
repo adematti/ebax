@@ -82,6 +82,15 @@ EBAX_DUAL_CONSTANT operator/(Constant a, const Dual<N, Base> &b) {return b.chain
 HOSTDEVICE double value_of(double a) {return a;}
 template <int N, typename Base> HOSTDEVICE double value_of(const Dual<N, Base> &a) {return value_of(a.value);}
 
+// Numbers with their derivative in one direction, for a tangent: what is kept of the result of an integration is this derivative, or the value for one without derivatives.
+HOSTDEVICE Dual<1> directed(double value, double derivative) {
+    Dual<1> out(value);
+    out.slope[0] = derivative;
+    return out;
+}
+HOSTDEVICE double kept(double a) {return a;}
+HOSTDEVICE double kept(const Dual<1> &a) {return a.slope[0];}
+
 // The functions of the equations, for double and Dual alike. They are evaluated in single precision, which is several times faster on a GPU:
 // the relative error of exponential(a) is about 1e-7 |a|.
 HOSTDEVICE double exponential(double a) {return expf((float) a);}

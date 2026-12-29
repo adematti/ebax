@@ -51,7 +51,7 @@ class PhaseSwitches:
     streaming_scattering: float = 0.2
     streaming_damping: float = 16.
 
-    def times(self, k, background, thermodynamics):
+    def times(self, k, thermodynamics):
         """Times of the switches for each wavenumber, 0 if never.
 
         Returns
@@ -59,6 +59,7 @@ class PhaseSwitches:
         tight_end, inside, radiation_end : array
             ln(a) at which tight coupling ends, fewer multipoles of neutrinos are needed, and radiation is dropped.
         """
+        background = thermodynamics.background
         # Damping wavenumber k_D, with the usual ratio of baryons and photons
         ratio = 0.75 * background.densities['b'] / background.densities['g']
         inverse_kd2 = cumulative_integral((ratio**2 / (1. + ratio) + 16. / 15.) / (6. * (1. + ratio) * thermodynamics.opacity * background.aH))
@@ -92,10 +93,10 @@ class StepGrid:
     ----------
     k : array
         Wavenumbers (1/Mpc), or nodes of an interpolation, see :meth:`Background.nodes_to_k`.
-    background, thermodynamics : Background, Thermodynamics
-        Those of the fiducial cosmology.
-    variations : list, optional
-        Pairs (background, thermodynamics) of other cosmologies: steps are short enough for them too.
+    thermodynamics : Thermodynamics
+        That of the fiducial cosmology.
+    variations : list of Thermodynamics, optional
+        Those of other cosmologies: steps are short enough for them too.
     tolerance : float, array, optional
         Relative tolerance on the perturbations, for each wavenumber.
     switches : PhaseSwitches, optional
@@ -118,13 +119,14 @@ class StepGrid:
     SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
     MAX_STEP = 0.4  # in ln(a), after tight coupling, for the interpolation between steps
 
-    def __init__(self, k, background, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False, max_step=(0., np.inf)):
+    def __init__(self, k, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False, max_step=(0., np.inf)):
         self.nodes, self.interpolated, self.switches = np.asarray(k, dtype='f8'), interpolated, switches
 
         # Whether each phase is used, by wavenumber
+        background = thermodynamics.background
         k = np.asarray(self.wavenumbers(background))
-        tight_end, inside, radiation_end = (np.asarray(time) for time in switches.times(k, background, thermodynamics))
-        start = np.asarray(initial_conditions(k, background, thermodynamics)[0])
+        tight_end, inside, radiation_end = (np.asarray(time) for time in switches.times(k, thermodynamics))
+        start = np.asarray(initial_conditions(k, thermodynamics)[0])
         relativistic_end, massive = -np.log1p(switches.z_relativistic), background.massive_neutrinos is not None
         radiation_end = np.where(radiation_end < -self.SKIPPED_LENGTH, radiation_end, 0.)
         tight_end = np.minimum(tight_end, radiation_end)
@@ -145,13 +147,13 @@ class StepGrid:
         # Steps of each cosmology, from 0 to 1 in each phase: edges[row][phase] is the list of those of all cosmologies
         edges = [[[] for phase in range(NPHASES)] for wavenumber in k]
         tolerance = np.broadcast_to(np.asarray(tolerance, dtype='f8'), k.shape)
-        for cosmology in [(background, thermodynamics), *variations]:
-            wavenumbers = self.wavenumbers(cosmology[0])
-            start, initial = (np.asarray(array) for array in initial_conditions(wavenumbers, *cosmology))
-            ends = np.asarray(self.phase_bounds(start, *cosmology))
+        for cosmology in [thermodynamics, *variations]:
+            wavenumbers = self.wavenumbers(cosmology.background)
+            start, initial = (np.asarray(array) for array in initial_conditions(wavenumbers, cosmology))
+            ends = np.asarray(self.phase_bounds(start, cosmology))
             begins = np.column_stack([start, ends])
-            if cosmology[0] is background: fiducial_begins, fiducial_ends = begins, ends
-            values, slopes = (np.asarray(array) for array in coefficients(*cosmology))
+            if cosmology is thermodynamics: fiducial_begins, fiducial_ends = begins, ends
+            values, slopes = (np.asarray(array) for array in coefficients(cosmology))
             step_ends, phase_ends = solvers.CONTENTS[background.solver].adapt_perturbations(np.asarray(wavenumbers), values, slopes, LNA[0], SPACING, start, initial, ends, tolerance, self.MAX_STEP)
             first_steps = np.column_stack([np.zeros(len(k), dtype=int), phase_ends])
             for row, phase in np.argwhere(self.active):
@@ -177,9 +179,9 @@ class StepGrid:
         """Wavenumbers, in 1/Mpc."""
         return background.nodes_to_k(self.nodes) if self.interpolated else self.nodes
 
-    def phase_bounds(self, start, background, thermodynamics):
+    def phase_bounds(self, start, thermodynamics):
         """ln(a) at the end of each phase, of shape (number of wavenumbers, NPHASES). Phases that are not used end where the previous one does."""
-        tight_end, inside, radiation_end = self.switches.times(self.wavenumbers(background), background, thermodynamics)
+        tight_end, inside, radiation_end = self.switches.times(self.wavenumbers(thermodynamics.background), thermodynamics)
         today = jnp.zeros(len(self.nodes))
         long_tight_end = jnp.where(self.active[:, TIGHT_INSIDE_HORIZON], inside, tight_end)
         ends = {TIGHT_RELATIVISTIC: jnp.where(self.active[:, TIGHT], -np.log1p(self.switches.z_relativistic), long_tight_end),
@@ -197,9 +199,9 @@ class StepGrid:
         for phase in range(NPHASES): ends[phase] = jnp.where(self.active[:, phase], ends[phase], ends[phase - 1] if phase > 0 else start)
         return jnp.stack([ends[phase] for phase in range(NPHASES)], axis=1)
 
-    def step_ends(self, start, background, thermodynamics):
+    def step_ends(self, start, thermodynamics):
         """ln(a) at the end of each step, 0 after the last one. They are constant for the gradients."""
-        bounds = jax.lax.stop_gradient(self.phase_bounds(start, background, thermodynamics))
+        bounds = jax.lax.stop_gradient(self.phase_bounds(start, thermodynamics))
         edges = jnp.concatenate([start[:, None], bounds, jnp.zeros((len(self.nodes), 1))], axis=1)
         rows = np.arange(len(self.nodes))[:, None]
         begin, end = edges[rows, self.phase], edges[rows, self.phase + 1]

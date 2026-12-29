@@ -38,13 +38,39 @@ struct RecombinationCall {
 
     HOSTDEVICE void run(size_t item) const {
         const double *row = inputs.parameters + item * recombination::NPARAMETERS, *steps = inputs.steps(item);
-        recombination::integrate({row[0], row[1], row[2]}, inputs.expansion(item), steps + 1, inputs.nsteps, steps[0],
-                                 output + item * (inputs.nsteps + 1) * recombination::NOUTPUTS);
+        recombination::integrate<double>({row[0], row[1], row[2]}, inputs.expansion(item), steps + 1, inputs.nsteps, steps[0],
+                                         output + item * (inputs.nsteps + 1) * recombination::NOUTPUTS);
     }
 
     ffi::Error set(Output<double> output_) {
         if (output_->element_count() != size() * (inputs.nsteps + 1) * recombination::NOUTPUTS) return ffi::Error::InvalidArgument("unexpected size of the output");
         output = output_->typed_data();
+        return ffi::Error::Success();
+    }
+};
+
+struct RecombinationTangentCall {
+    RecombinationInputs inputs;
+    const double *parameters_dot, *aH_dot;
+    double *output_dot;
+
+    HOSTDEVICE size_t size() const {return inputs.nbatch;}
+
+    HOSTDEVICE void run(size_t item) const {
+        using namespace recombination;
+        const double *row = inputs.parameters + item * NPARAMETERS, *row_dot = parameters_dot + item * NPARAMETERS, *steps = inputs.steps(item);
+        const Expansion expansion = inputs.expansion(item), tangent = {aH_dot + item * inputs.table_size, expansion.start, expansion.spacing, expansion.size};
+        integrate<Dual<1>>({directed(row[0], row_dot[0]), directed(row[1], row_dot[1]), directed(row[2], row_dot[2])}, DirectedExpansion{expansion, tangent}, steps + 1, inputs.nsteps,
+                           steps[0], output_dot + item * (inputs.nsteps + 1) * recombination::NOUTPUTS);
+    }
+
+    ffi::Error set(Input<double> parameters_dot_, Input<double> aH_dot_, Output<double> output_dot_) {
+        if (parameters_dot_.element_count() != size() * recombination::NPARAMETERS || aH_dot_.element_count() != size() * inputs.table_size)
+            return ffi::Error::InvalidArgument("arrays of different batch sizes");
+        if (output_dot_->element_count() != size() * (inputs.nsteps + 1) * recombination::NOUTPUTS) return ffi::Error::InvalidArgument("unexpected size of the output");
+        parameters_dot = parameters_dot_.typed_data();
+        aH_dot = aH_dot_.typed_data();
+        output_dot = output_dot_->typed_data();
         return ffi::Error::Success();
     }
 };
@@ -104,6 +130,15 @@ ffi::Error call_recombination(Input<double> parameters, Input<double> aH, Input<
 }
 
 template <class Launch>
+ffi::Error call_recombination_tangent(Input<double> parameters, Input<double> aH, Input<double> step_ends, Input<double> parameters_dot, Input<double> aH_dot, Output<double> output_dot,
+                                      double start, double spacing, Launch launch) {
+    RecombinationTangentCall call;
+    ffi::Error error = call.inputs.set(parameters, aH, step_ends, {start, spacing});
+    if (error.success()) error = call.set(parameters_dot, aH_dot, output_dot);
+    return error.success() ? launch(call) : error;
+}
+
+template <class Launch>
 ffi::Error call_recombination_adjoint(Input<double> parameters, Input<double> aH, Input<double> step_ends, Input<double> history, Input<double> output_bar,
                                       Output<double> parameters_bar, Output<double> aH_bar, Output<double> jacobians, double start, double spacing, Launch launch) {
     RecombinationAdjointCall call;
@@ -123,3 +158,7 @@ ffi::Error call_recombination_adjoint(Input<double> parameters, Input<double> aH
     ebax::ffi::Ffi::Bind() CONTEXT \
         .Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>() \
         .Ret<ebax::Input<double>>().Ret<ebax::Input<double>>().Ret<ebax::Input<double>>().Attr<double>("start").Attr<double>("spacing")
+#define EBAX_BIND_RECOMBINATION_TANGENT(CONTEXT) \
+    ebax::ffi::Ffi::Bind() CONTEXT \
+        .Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>().Arg<ebax::Input<double>>() \
+        .Ret<ebax::Input<double>>().Attr<double>("start").Attr<double>("spacing")

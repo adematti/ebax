@@ -186,6 +186,19 @@ struct Expansion {
     }
 };
 
+// The Hubble rate, and its derivative for that of aH in ``tangent``
+struct DirectedExpansion {
+    Expansion expansion, tangent;
+
+    HOSTDEVICE Hubble<Dual<1>> hubble(double x, double step) const {
+        const Hubble<double> value = expansion.hubble(x, step), derivative = tangent.hubble(x, step);  // this is a linear function of aH
+        Hubble<Dual<1>> out;
+        for (int time = 0; time < NTIMES; time++) out.values[time] = directed(value.values[time], derivative.values[time]);
+        out.slope = directed(value.slope, derivative.slope);
+        return out;
+    }
+};
+
 template <typename Number>
 struct Workspace {
     Number u[NVARIABLES], stages[NVARIABLES][rodas5p::NSTAGES];
@@ -278,14 +291,15 @@ HOSTDEVICE Number dense_output(const Workspace<Number> &work, int dense, int i) 
     return sum;
 }
 
-// output has one row more than there are steps, the last one with the final state only.
-HOSTDEVICE void integrate(const Parameters<double> &parameters, const Expansion &expansion, const double *step_ends, int nsteps, double x, double *output) {
-    double y[NVARIABLES];
-    Workspace<double> work;
+// output has one row more than there are steps, the last one with the final state only. With numbers of type Dual<1> and a DirectedExpansion, it is the derivative.
+template <typename Number, class ExpansionType>
+HOSTDEVICE void integrate(const Parameters<Number> &parameters, const ExpansionType &expansion, const double *step_ends, int nsteps, double x, double *output) {
+    Number y[NVARIABLES];
+    Workspace<Number> work;
     initial_state(parameters, x, y);
     for (int istep = 0; istep <= nsteps; istep++) {
         double *row = output + istep * NOUTPUTS;
-        for (int i = 0; i < NVARIABLES; i++) row[i] = y[i];
+        for (int i = 0; i < NVARIABLES; i++) row[i] = kept(y[i]);
         if (istep == nsteps) {
             for (int i = NVARIABLES; i < NOUTPUTS; i++) row[i] = 0.;
             break;
@@ -295,7 +309,7 @@ HOSTDEVICE void integrate(const Parameters<double> &parameters, const Expansion 
         UNROLL
         for (int dense = 0; dense < rodas5p::NDENSE; dense++) {
             UNROLL
-            for (int i = 0; i < NVARIABLES; i++) row[(1 + dense) * NVARIABLES + i] = dense_output(work, dense, i);
+            for (int i = 0; i < NVARIABLES; i++) row[(1 + dense) * NVARIABLES + i] = kept(dense_output(work, dense, i));
         }
         for (int i = 0; i < NVARIABLES; i++) y[i] = work.u[i] + work.stages[i][rodas5p::NSTAGES - 1];
         x = step_ends[istep];

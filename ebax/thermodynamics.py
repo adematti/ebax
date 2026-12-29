@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import constants, solvers
+from .background import Background
 from .grid import LNA, SPACING, cumulative_integral, integral_until_today
 from .interpolation import interpolate
 
@@ -31,7 +32,7 @@ def helium_fraction(omega_b, N_eff):
     return nucleons * 4.00260325413 / (nucleons * 4.00260325413 + 4. * (1. - nucleons) * 1.00782503207)
 
 
-def _recombination_parameters(params):
+def _recombination_params(params):
     """Temperature of the CMB (K), density of hydrogen nuclei today (1/m^3), number of helium nuclei per hydrogen nucleus.
 
     The mass of the electron sets the scale of all energies, rates and lengths of recombination. With a mass m_e, relative to the usual one, recombination is thus the usual one
@@ -65,7 +66,7 @@ def _saha_neutral(temperature, density, level, weight, other_electrons):
 
 def recombination_steps(params, background, tolerance=1e-5):
     """Choose the steps of the recombination history with error control. Returns ln(a) at the start of the first one, and at the end of each."""
-    return solvers.cpu.adapt_recombination(np.array(_recombination_parameters(params), dtype='f8'), np.asarray(background.aH / params['m_e']), LNA[0], SPACING,
+    return solvers.cpu.adapt_recombination(np.array(_recombination_params(params), dtype='f8'), np.asarray(background.aH / params['m_e']), LNA[0], SPACING,
                                            -np.log1p(START_REDSHIFT), tolerance)
 
 
@@ -99,18 +100,23 @@ class Reionization:
 @jax.tree_util.register_dataclass
 @dataclass
 class Thermodynamics:
-    """Functions of ln(a) on the grid :data:`grid.LNA`, in units of Mpc."""
+    """Functions of ln(a) on the grid :data:`grid.LNA`, in units of Mpc, and times at which photons and baryons decouple."""
+    background: Background
     x_e: jax.Array  # free electrons per hydrogen nucleus
     opacity: jax.Array  # Thomson scattering rate, in 1/Mpc
     cs2_b: jax.Array  # squared sound speed of baryons
     T_b: jax.Array  # temperature of baryons, in K
     z_reio: jax.Array
+    z_drag: jax.Array  # redshift at which baryons decouple, where the optical depth of their drag is 1
+    rs_drag: jax.Array  # comoving sound horizon at z_drag, in Mpc
+    z_star: jax.Array  # redshift at which photons decouple, where the optical depth is 1
+    rs_star: jax.Array  # comoving sound horizon at z_star, in Mpc
 
     @classmethod
     def compute(cls, params, background, steps, reionization=Reionization()):
         """``steps`` come from :func:`recombination_steps`. The heating of baryons by reionization is neglected."""
         a, m_e = np.exp(LNA), params['m_e']
-        T_cmb, hydrogen, helium_fraction = _recombination_parameters(params)
+        T_cmb, hydrogen, helium_fraction = _recombination_params(params)
         history = solvers.recombination(jnp.stack([T_cmb, hydrogen, helium_fraction]), background.aH / m_e, jnp.asarray(steps))
 
         # The history on the grid, and its derivative: this is the continuous extension of the integrator, see include/ebax/rodas5p.h
@@ -151,19 +157,23 @@ class Thermodynamics:
         T_b = ratio * params['T_cmb'] / a
         particles = 1. + (1. / constants.helium_to_hydrogen_mass - 1.) * params['YHe'] + (1. - params['YHe']) * x_e  # per hydrogen mass
         cs2_b = constants.boltzmann / (constants.hydrogen_mass * constants.light**2) * particles * T_b * (1. - (ratio_slope / ratio - 1.) / 3.)
-        return cls(x_e=x_e, opacity=scattering * x_e, cs2_b=cs2_b, T_b=T_b, z_reio=z_reio)
+        opacity = scattering * x_e
 
-    def acoustic_scales(self, background):
-        """Redshifts at which baryons (``z_drag``) and photons (``z_star``) decouple, and the comoving sound horizon at these times in Mpc, ``rs_drag`` and ``rs_star``."""
+        # Decoupling, and sound horizon
         ratio = 0.75 * background.densities['b'] / background.densities['g']
         # radiation domination before the start of the grid
         sound_horizon = 1. / (np.sqrt(3.) * background.aH[0]) + cumulative_integral(1. / (background.aH * jnp.sqrt(3. * (1. + ratio))))
         scales = {}
-        for name, rate in {'drag': self.opacity / ratio, 'star': self.opacity}.items():
+        for name, rate in {'drag': opacity / ratio, 'star': opacity}.items():
             depth = integral_until_today(rate / background.aH)
             lna = interpolate(-1., -depth, LNA)  # where the optical depth is 1
             scales |= {f'z_{name}': jnp.exp(-lna) - 1., f'rs_{name}': interpolate(lna, LNA, sound_horizon)}
-        return scales
+        return cls(background=background, x_e=x_e, opacity=opacity, cs2_b=cs2_b, T_b=T_b, z_reio=z_reio, **scales)
+
+    @property
+    def theta_star(self):
+        """Angle under which the sound horizon is seen at z_star, in radians."""
+        return self.rs_star / self.background.comoving_transverse_distance(self.z_star)
 
 
 @jax.tree_util.register_dataclass
@@ -175,7 +185,8 @@ class Visibility:
     distance: jax.Array  # to the maximum of the visibility, i.e. to the CMB, in Mpc
 
     @classmethod
-    def compute(cls, background, thermodynamics):
+    def compute(cls, thermodynamics):
+        background = thermodynamics.background
         transmission = jnp.exp(-integral_until_today(thermodynamics.opacity / background.aH))
         rate = thermodynamics.opacity * transmission
         # maximum of the parabola through the three points around the largest value

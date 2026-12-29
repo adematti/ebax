@@ -24,10 +24,11 @@ from .thermodynamics import Visibility
 @jax.tree_util.register_dataclass
 @dataclass
 class Harmonic:
-    """Power spectra C_l of the CMB, without units, for multipoles l = 2, 3, ..."""
-    unlensed_cl: dict  # 'tt', 'ee', 'te', up to a multipole larger than ellmax when there are lensed ones
-    lens_potential_cl: dict  # 'pp', for the same multipoles
-    lensed_cl: dict = None  # 'tt', 'ee', 'te', 'bb', up to ellmax; None without lensing
+    """Power spectra C_l of the CMB, without units: dictionaries of arrays that start at l = 0, where they are 0, as at l = 1, and stop at the largest multipole of the engine."""
+    ell: jax.Array  # multipoles
+    unlensed_cl: dict  # 'tt', 'ee', 'te'
+    lens_potential_cl: dict  # 'pp'
+    lensed_cl: dict = None  # 'tt', 'ee', 'te', 'bb'; None without lensing
 
 
 @dataclass(frozen=True)
@@ -278,8 +279,8 @@ class LineOfSight:
     ----------
     ellmax : int
         Largest multipole.
-    background, thermodynamics : Background, Thermodynamics
-        Those of the fiducial cosmology.
+    thermodynamics : Thermodynamics
+        That of the fiducial cosmology.
     sampling : Sampling, optional
         Precision of the integrals.
     k_max : float, optional
@@ -287,7 +288,7 @@ class LineOfSight:
     precision : str, optional
         Precision of the matrix products: 'standard' for single precision, or 'double'.
     """
-    def __init__(self, ellmax, background, thermodynamics, sampling=Sampling(), k_max=0., precision='standard'):
+    def __init__(self, ellmax, thermodynamics, sampling=Sampling(), k_max=0., precision='standard'):
         self.sampling, self.dtype = sampling, solvers.PRECISIONS[precision]
 
         # Wavenumbers of the perturbations, and multipoles of the spectra
@@ -298,7 +299,7 @@ class LineOfSight:
         self.multipoles_potential = MultipoleGrid(ellmax, sampling.ell_spacing_potential, among=self.multipoles.nodes)
 
         # Distances, from the farthest one, the variable of the integral being the index: its derivative with respect to it is minus ``steps``
-        visibility = Visibility.compute(background, thermodynamics)
+        background, visibility = thermodynamics.background, Visibility.compute(thermodynamics)
         self.fiducial_distance = float(visibility.distance)
         start = np.asarray(background.tau)[np.searchsorted(np.asarray(visibility.transmission), 1e-14)]
         farthest = float(background.tau[-1]) - start
@@ -338,12 +339,12 @@ class LineOfSight:
         sources = temperature, 3. / 16. * scattered / (k * radii[:, None])**2, 2. * weyl * efficiency[:, None]
         return tuple(source * (distances / radii)[:, None] for source in sources) if background.curved else sources
 
-    def __call__(self, background, thermodynamics, primordial, perturbations, boost=None):
+    def __call__(self, thermodynamics, primordial, perturbations, boost=None):
         """Power spectra C_l, without units, for multipoles from 2 to ellmax.
 
         Parameters
         ----------
-        background, thermodynamics, primordial, perturbations : Background, Thermodynamics, Primordial, Perturbations
+        thermodynamics, primordial, perturbations : Thermodynamics, Primordial, Perturbations
             Sections of the solution. Perturbations are those of the wavenumbers ``self.interpolator.nodes``.
         boost : callable, optional
             Function of the wavenumber (1/Mpc) and the redshift, ratio of the non-linear matter power spectrum to the linear one, for lensing.
@@ -355,7 +356,7 @@ class LineOfSight:
         potential : dict
             That of the lensing potential 'pp'.
         """
-        visibility = Visibility.compute(background, thermodynamics)
+        background, visibility = thermodynamics.background, Visibility.compute(thermodynamics)
         # The spectra do not depend on it, but it matters for gradients: with fixed distances, a change of the distance to the CMB would shift the phases of
         # the transfer functions, by large amounts that almost cancel out in the spectra.
         scale = visibility.distance / self.fiducial_distance

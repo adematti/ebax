@@ -38,8 +38,8 @@ def compute(params, densities, rho_plus_p, rho_plus_p_de):
     """
     exponent, inverse_a2 = params['n_ede'], np.exp(-2. * LNA)
     density = sum(densities.values()) * inverse_a2  # 4 pi G rho of everything else
-    parameters = jnp.stack([jnp.asarray(value, dtype='f8') for value in [params['f_ede'], -jnp.log1p(10.**params['log10_z_c']), params['theta_i'], exponent]])
-    solution = solvers.scalar_field(parameters, jnp.stack([density, (rho_plus_p + rho_plus_p_de) * inverse_a2], axis=-1), NSTEPS)
+    field_params = jnp.stack([jnp.asarray(value, dtype='f8') for value in [params['f_ede'], -jnp.log1p(10.**params['log10_z_c']), params['theta_i'], exponent]])
+    solution = solvers.scalar_field(field_params, jnp.stack([density, (rho_plus_p + rho_plus_p_de) * inverse_a2], axis=-1), NSTEPS)
     mass2, scale2 = jnp.exp(solution[0])
 
     def potential(angle):

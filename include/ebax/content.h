@@ -242,7 +242,7 @@ struct Content {
 };
 
 using Minimal = Content<ALWAYS>;
-using Extended = Content<MASSIVE_NEUTRINOS | FLUID>;
+using Base = Content<MASSIVE_NEUTRINOS | FLUID>;
 using Curved = Content<MASSIVE_NEUTRINOS | FLUID | CURVATURE>;
 using Horndeski = Content<MASSIVE_NEUTRINOS | HORNDESKI>;
 using Modified = Content<MASSIVE_NEUTRINOS | MODIFIED>;

@@ -22,6 +22,12 @@ static ffi::Error history(cudaStream_t stream, Input<double> parameters, Input<d
                               [&](const auto &call) {return launch(stream, call.size(), 32, CosmologyWork<RecombinationCall>{call});});
 }
 
+static ffi::Error history_tangent(cudaStream_t stream, Input<double> parameters, Input<double> aH, Input<double> step_ends, Input<double> parameters_dot, Input<double> aH_dot,
+                                  Output<double> output_dot, double start, double spacing) {
+    return call_recombination_tangent(parameters, aH, step_ends, parameters_dot, aH_dot, output_dot, start, spacing,
+                                      [&](const auto &call) {return launch(stream, call.size(), 32, CosmologyWork<RecombinationTangentCall>{call});});
+}
+
 static ffi::Error history_adjoint(cudaStream_t stream, Input<double> parameters, Input<double> aH, Input<double> step_ends, Input<double> history,
                                   Input<double> output_bar, Output<double> parameters_bar, Output<double> aH_bar, Output<double> jacobians,
                                   double start, double spacing) {
@@ -33,4 +39,5 @@ static ffi::Error history_adjoint(cudaStream_t stream, Input<double> parameters,
 }
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_recombination, history, EBAX_BIND_RECOMBINATION(EBAX_STREAM));
+XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_recombination_tangent, history_tangent, EBAX_BIND_RECOMBINATION_TANGENT(EBAX_STREAM));
 XLA_FFI_DEFINE_HANDLER_SYMBOL(ebax_recombination_adjoint, history_adjoint, EBAX_BIND_RECOMBINATION_ADJOINT(EBAX_STREAM));
