@@ -1,12 +1,13 @@
 """Interpolation in time, wavenumber and multipole."""
+import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.interpolate import make_interp_spline
 
 
+@jax.jit
 def interpolate(x, nodes, values):
     """Linear interpolation, like ``jnp.interp`` for increasing nodes, with a search that compiles to a single operation on a GPU."""
-    nodes, values = jnp.asarray(nodes), jnp.asarray(values)  # NumPy arrays cannot be indexed by traced integers
     index = jnp.clip(jnp.searchsorted(nodes, x, side='right', method='scan_unrolled'), 1, len(nodes) - 1)
     fraction = jnp.clip((x - nodes[index - 1]) / (nodes[index] - nodes[index - 1]), 0., 1.)
     return values[index - 1] + fraction * (values[index] - values[index - 1])
