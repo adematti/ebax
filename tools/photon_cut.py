@@ -1,4 +1,4 @@
-"""Compute the constants of photons that are written in include/ebax/columns.h: damping of the multipoles, and coupling of the last one to the previous one.
+"""Compute the constants of photons that are written in include/ebax/content.h: damping of the multipoles, and coupling of the last one to the previous one.
 
 python tools/photon_cut.py [largest multipole] [first damped multipole]
 

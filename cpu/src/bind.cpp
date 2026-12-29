@@ -48,30 +48,30 @@ struct ErrorScale {
 
     ErrorScale(double k, const double *y, const Workspace<System> &work) {
         double largest = 0., largest_photon = 0.;
-        for (int i = CDM; i < System::SIZE; i++) largest = std::max(largest, std::abs(work.end[i]));
-        for (int i = System::PHOTON; i < System::NEUTRINO; i++) largest_photon = std::max(largest_photon, std::abs(work.end[i]));
+        for (int i = DELTA_CDM; i < System::SIZE; i++) largest = std::max(largest, std::abs(work.end[i]));
+        for (int i = System::PHOTON; i < System::UR; i++) largest_photon = std::max(largest_photon, std::abs(work.end[i]));
         // errors made when the wavenumber enters the horizon, k tau = 1 to 16, make almost all the error on the matter power spectrum
-        const double ktau = work.rates[0][INVERSE_RATE] / work.rates[0][INVERSE_TAU], ratio = ktau / 4.;
+        const double ktau = work.rates[0][INVERSE_AH] / work.rates[0][INVERSE_TAU], ratio = ktau / 4.;
         const double anisotropies = 1. / (1. + std::pow(k / 0.35, 4));
         scattering = std::min(1., std::max(0.02, (double) work.rates[0][SCATTERING]));
         weight = 1. + 300. / (ratio * ratio + 1. / (ratio * ratio));
         weight_photon = ktau > 4. ? std::max(weight, 60. * anisotropies * scattering) : weight;
         least = std::min(largest, 1.);
         least_photon = least + anisotropies * (std::min(0.3 * largest_photon, least) - least);
-        contrast = std::abs(y[CDM]);
+        contrast = std::abs(y[DELTA_CDM]);
         if constexpr (System::has(HORNDESKI)) {
             const auto &rates = work.rates[0];
-            field = std::abs(rates[H_FIELD]) + std::abs(rates[H_FIELD_GRADIENT]) + std::abs(rates[E_FIELD]) * (1. + rates[INVERSE_RATE2]);
+            field = std::abs(rates[H_FIELD]) + std::abs(rates[H_FIELD_GRADIENT]) + std::abs(rates[ETA_FIELD]) * (1. + rates[INVERSE_AH2]);
             // when the field oscillates, its rate of change is k / aH times larger, which leaves one of the two factors k / aH
-            field_rate = std::abs(rates[H_FIELD_RATE]) + std::abs(rates[E_FIELD_RATE]) * std::sqrt(1. + rates[INVERSE_RATE2]);
+            field_rate = std::abs(rates[H_FIELD_RATE]) + std::abs(rates[ETA_FIELD_RATE]) * std::sqrt(1. + rates[INVERSE_AH2]);
         }
     }
 
     double operator()(int i, double size) const {
         const double gravity = least + std::max(size, contrast);
         if (System::has(HORNDESKI) && (i == System::FIELD || i == System::FIELD_RATE)) return (size + 0.1 * (least + contrast) / (1e-10 + (i == System::FIELD ? field : field_rate))) / weight;
-        if (i >= System::PHOTON && i < System::NEUTRINO) return std::min((least_photon + size) / scattering, gravity) / weight_photon;
-        const bool neutrino = i >= System::NEUTRINO && (i < System::MASSIVE || System::INSIDE_HORIZON);
+        if (i >= System::PHOTON && i < System::UR) return std::min((least_photon + size) / scattering, gravity) / weight_photon;
+        const bool neutrino = i >= System::UR && (i < System::NCDM || System::INSIDE_HORIZON);
         return (neutrino ? gravity : least + size) / weight;
     }
 };
@@ -93,7 +93,7 @@ static void adapt_phase(double k, const Table<double, Content> &table, double en
         const ErrorScale<System> scale(k, y, work);
         double error = 0.;
         for (int i = 0; i < System::SIZE; i++) error += std::pow(work.stages[7][i] / (tolerance * scale(i, std::max(std::abs(y[i]), std::abs(work.end[i])))), 2);
-        if (controller.accept(std::sqrt(error / System::MASSIVE), used)) {
+        if (controller.accept(std::sqrt(error / System::NCDM), used)) {
             for (int i = 0; i < System::SIZE; i++) y[i] = work.end[i];
             x += used;
             step_ends.push_back(x);
@@ -129,8 +129,8 @@ template <class Content>
 static py::tuple adapt_perturbations(const Array<double> &k, const Array<double> &values, const Array<double> &slopes, double start, double spacing,
                        const Array<double> &x_start, const Array<double> &initial, const Array<double> &phase_bounds, const Array<double> &tolerance,
                        double max_step) {
-    if (values.ndim() != 2 || values.shape(1) != Content::NCOLUMNS || slopes.ndim() != 2 || slopes.shape(0) != values.shape(0) || slopes.shape(1) != Content::NCOLUMNS)
-        throw std::invalid_argument("values and slopes must have shape (number of points, number of columns)");
+    if (values.ndim() != 2 || values.shape(1) != Content::NCOEFFICIENTS || slopes.ndim() != 2 || slopes.shape(0) != values.shape(0) || slopes.shape(1) != Content::NCOEFFICIENTS)
+        throw std::invalid_argument("values and slopes must have shape (number of points, number of coefficients)");
     const Table<double, Content> table = {values.data(), slopes.data(), start, spacing, (int) values.shape(0)};
     constexpr int STATE_SIZE = Layout<Content>::SIZE;
     const int nmodes = k.shape(0);
@@ -227,18 +227,18 @@ static void add_content(py::dict contents, py::module_ &module, const char *name
     using Full = typename Layout<Content>::Full;
     py::module_ content = module.def_submodule(name);
     contents[name] = content;
-    py::list columns;
-    for (int index = 0; index < Content::NCOLUMNS; index++) columns.append(column_info(Content::column(index)).name);
-    content.attr("COLUMNS") = columns;
+    py::list coefficients;
+    for (int index = 0; index < Content::NCOEFFICIENTS; index++) coefficients.append(coefficient_info(Content::coefficient(index)).name);
+    content.attr("COEFFICIENTS") = coefficients;
     content.attr("STATE_SIZE") = Layout<Content>::SIZE;
     content.attr("NOUTPUTS") = (int) Content::NOUTPUTS;
     // position of the first multipole of each hierarchy in the state
     content.attr("PHOTON") = Full::PHOTON;
     py::list neutrinos, nodes, weights;
-    neutrinos.append(Full::NEUTRINO);
+    neutrinos.append(Full::UR);
     if constexpr (Content::NBINS > 0) {
         for (int bin = 0; bin < Content::NBINS; bin++) {
-            neutrinos.append(Full::MASSIVE + bin * Full::BIN_SIZE);
+            neutrinos.append(Full::NCDM + bin * Full::BIN_SIZE);
             nodes.append(Content::node(bin));
             weights.append(Content::weight(bin));
         }
@@ -247,8 +247,8 @@ static void add_content(py::dict contents, py::module_ &module, const char *name
     content.attr("MOMENTUM_NODES") = nodes;
     content.attr("MOMENTUM_WEIGHTS") = weights;
     content.def("adapt_perturbations", &adapt_perturbations<Content>,
-                "Choose the steps of each wavenumber with error control, and at most max_step after tight coupling: returns the end of each step, and the last step of "
-                "each phase.");
+                "Choose the steps of each wavenumber with error control, and at most max_step after tight coupling: returns the end of each step, and the index of "
+                "the first step after each phase.");
 }
 
 PYBIND11_MODULE(cpu, module) {

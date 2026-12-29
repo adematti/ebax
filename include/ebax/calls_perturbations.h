@@ -11,7 +11,7 @@ struct PerturbationsInputs {
     using Content = ContentType;
     using Integration = Mode<Stored, Content, DOUBLE_PHASES>;
     using Adjoint = AdjointMode<Stored, Content, DOUBLE_PHASES>;
-    static constexpr int NCOLUMNS = Content::NCOLUMNS, STATE_SIZE = Integration::STATE_SIZE, STEP_NOUTPUTS = Integration::STEP_NOUTPUTS;
+    static constexpr int NCOEFFICIENTS = Content::NCOEFFICIENTS, STATE_SIZE = Integration::STATE_SIZE, STEP_NOUTPUTS = Integration::STEP_NOUTPUTS;
 
     int nbatch, nmodes, max_steps, table_size;
     Times times;
@@ -23,7 +23,7 @@ struct PerturbationsInputs {
     HOSTDEVICE size_t size() const {return (size_t) nbatch * nmodes;}
     HOSTDEVICE size_t batch(size_t item) const {return item % nbatch;}
     HOSTDEVICE size_t row(size_t item) const {return batch(item) * nmodes + nmodes - 1 - item / nbatch;}
-    HOSTDEVICE size_t table_offset(size_t item) const {return batch(item) * table_size * NCOLUMNS;}
+    HOSTDEVICE size_t table_offset(size_t item) const {return batch(item) * table_size * NCOEFFICIENTS;}
     HOSTDEVICE Integration mode(size_t item) const {
         const size_t offset = table_offset(item), mode_row = row(item);
         return {k[mode_row], {values + offset, slopes + offset, times.start, times.spacing, table_size}, x_start[mode_row], step_ends + mode_row * max_steps,
@@ -33,13 +33,13 @@ struct PerturbationsInputs {
     ffi::Error set(Input<double> k_, Input<Stored> values_, Input<Stored> slopes_, Input<double> x_start_, Input<double> initial_, Input<double> step_ends_,
                    Input<int32_t> phase_ends_, Times times_) {
         const auto k_shape = k_.dimensions(), table_shape = values_.dimensions(), steps_shape = step_ends_.dimensions();
-        if (k_shape.size() < 1 || table_shape.size() < 2 || steps_shape.size() < 2 || table_shape.back() != NCOLUMNS)
+        if (k_shape.size() < 1 || table_shape.size() < 2 || steps_shape.size() < 2 || table_shape.back() != NCOEFFICIENTS)
             return ffi::Error::InvalidArgument("unexpected shapes");
         nmodes = k_shape.back();
         nbatch = k_.element_count() / nmodes;
         max_steps = steps_shape.back();
         table_size = table_shape[table_shape.size() - 2];
-        if (values_.element_count() != (size_t) nbatch * table_size * NCOLUMNS || slopes_.element_count() != values_.element_count()
+        if (values_.element_count() != (size_t) nbatch * table_size * NCOEFFICIENTS || slopes_.element_count() != values_.element_count()
             || x_start_.element_count() != size() || initial_.element_count() != size() * STATE_SIZE || step_ends_.element_count() != size() * max_steps
             || phase_ends_.element_count() != size() * NPHASES)
             return ffi::Error::InvalidArgument("arrays of different batch sizes");
@@ -107,7 +107,7 @@ struct PerturbationsAdjointCall {
 
     ffi::Error set(Input<double> trajectory_, Input<Stored> output_bar_, Output<Stored> values_bar_, Output<Stored> slopes_bar_, Output<double> initial_bar_,
                    Output<double> trajectory_bar_) {
-        const size_t nrows = size() * inputs.max_steps, table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOLUMNS;
+        const size_t nrows = size() * inputs.max_steps, table_size = (size_t) inputs.nbatch * inputs.table_size * Inputs::NCOEFFICIENTS;
         if (trajectory_.element_count() != nrows * STATE_SIZE || output_bar_.element_count() != nrows * STEP_NOUTPUTS || values_bar_->element_count() != table_size
             || slopes_bar_->element_count() != table_size || initial_bar_->element_count() != size() * STATE_SIZE || trajectory_bar_->element_count() != nrows * STATE_SIZE)
             return ffi::Error::InvalidArgument("unexpected size of the output");
@@ -142,7 +142,7 @@ ffi::Error call_perturbations_adjoint(Input<double> k, Input<Stored> values, Inp
     return error.success() ? launch(call) : error;
 }
 
-// The files of the perturbations are compiled once for each content of the universe, a struct of columns.h, and each precision. The standard precision is double
+// The files of the perturbations are compiled once for each content of the universe, a struct of content.h, and each precision. The standard precision is double
 // in a few phases, see PHASES_IN_DOUBLE, and single in the others.
 #ifdef EBAX_CONTENT
 #define EBAX_JOIN(NAME, SUFFIX) ebax_##NAME##_##SUFFIX

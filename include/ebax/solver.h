@@ -82,7 +82,7 @@ struct SubtractTerm {
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[INDEX];
         constexpr int position = PlanOf<System>::PLAN.entry[term.target][term.source];
-        entry[position] -= weigh<term.column>(rate, term.factor);
+        entry[position] -= weigh<term.coefficient>(rate, term.factor);
     }
 };
 

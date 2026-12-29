@@ -1,5 +1,7 @@
 """An Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers.
 
-Modules follow the steps of the calculation: :mod:`background`, :mod:`thermodynamics`, :mod:`perturbations`. :class:`model.Model` chains them.
+Modules have the names and the order of those of CLASS: :mod:`background`, :mod:`thermodynamics`, :mod:`primordial`, :mod:`perturbations`, :mod:`fourier`, :mod:`harmonic` and :mod:`lensing`.
+:class:`engine.Engine` chains them, for one of the cosmological models of :mod:`models`.
 """
-from .model import Model
+from .engine import Engine
+from .models import MODELS

@@ -6,32 +6,40 @@
 
 namespace ebax {
 
-// Tight coupling: 0, with relativistic massive neutrinos, 1, and 2 well inside the horizon. Photon hierarchies: 3, and 4 well inside the horizon.
-// Radiation streaming: 5, and 6 for the smallest scales, much smaller than what massive neutrinos travel.
+// Phases, by order in time, see also steps.py
+enum PhaseIndex {
+    TIGHT_RELATIVISTIC,     // tight coupling of photons and baryons, while massive neutrinos are relativistic
+    TIGHT,                  // tight coupling, afterwards
+    TIGHT_INSIDE_HORIZON,   // the same, well inside the horizon: hierarchies of neutrinos are shorter
+    FULL,                   // full hierarchies of photons
+    FULL_INSIDE_HORIZON,    // the same, well inside the horizon
+    WITHOUT_RADIATION,      // photons and massless neutrinos stream: they are dropped
+    WITHOUT_RADIATION_SHORT // the same, for the smallest scales, much smaller than what massive neutrinos travel
+};
 constexpr int NPHASES = 7;
 
 // Phases in double precision, as bits, when the others are in single precision: tight coupling, and for the scalar field of Horndeski gravity, the last ones, where it matters
 template <class Content>
-constexpr int PHASES_IN_DOUBLE = Content::has(HORNDESKI) ? 0b1100011 : 0b11;
+constexpr int PHASES_IN_DOUBLE = 1 << TIGHT_RELATIVISTIC | 1 << TIGHT | (Content::has(HORNDESKI) ? 1 << WITHOUT_RADIATION | 1 << WITHOUT_RADIATION_SHORT : 0);
 
-// Set of variables of each phase
+// Set of variables of each phase: largest multipoles of the temperature and polarization of photons, of massless and of massive neutrinos, see Synchronous
 template <typename Real, class Content, int PHASE> struct Phase;
-template <typename Real, class Content> struct Phase<Real, Content, 0> {using System = Synchronous<Real, Content, 4, 3, LONG, -1>;};
-template <typename Real, class Content> struct Phase<Real, Content, 1> {using System = Synchronous<Real, Content, 4, 3, LONG, LONG>;};
-template <typename Real, class Content> struct Phase<Real, Content, 2> {using System = Synchronous<Real, Content, 4, 3, SHORT, SHORT>;};
-template <typename Real, class Content> struct Phase<Real, Content, 3> {using System = Synchronous<Real, Content, 12, 10, LONG, LONG>;};
-template <typename Real, class Content> struct Phase<Real, Content, 4> {using System = Synchronous<Real, Content, 12, 10, SHORT, SHORT>;};
-template <typename Real, class Content> struct Phase<Real, Content, 5> {using System = Synchronous<Real, Content, -1, -1, -1, LONG>;};
-template <typename Real, class Content> struct Phase<Real, Content, 6> {using System = Synchronous<Real, Content, -1, -1, -1, SHORT>;};
+template <typename Real, class Content> struct Phase<Real, Content, TIGHT_RELATIVISTIC> {using System = Synchronous<Real, Content, 4, 3, LONG, -1>;};
+template <typename Real, class Content> struct Phase<Real, Content, TIGHT> {using System = Synchronous<Real, Content, 4, 3, LONG, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, TIGHT_INSIDE_HORIZON> {using System = Synchronous<Real, Content, 4, 3, SHORT, SHORT>;};
+template <typename Real, class Content> struct Phase<Real, Content, FULL> {using System = Synchronous<Real, Content, PHOTONS, PHOTONS_POLARIZATION, LONG, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, FULL_INSIDE_HORIZON> {using System = Synchronous<Real, Content, PHOTONS, PHOTONS_POLARIZATION, SHORT, SHORT>;};
+template <typename Real, class Content> struct Phase<Real, Content, WITHOUT_RADIATION> {using System = Synchronous<Real, Content, -1, -1, -1, LONG>;};
+template <typename Real, class Content> struct Phase<Real, Content, WITHOUT_RADIATION_SHORT> {using System = Synchronous<Real, Content, -1, -1, -1, SHORT>;};
 
-// Phases 1 and 6 only differ from 0 and 5 by their massive neutrinos.
+// Two phases only differ from the previous ones by their massive neutrinos.
 template <class Content>
-HOSTDEVICE constexpr bool phase_exists(int phase) {return Content::NBINS > 0 || (phase != 1 && phase != 6);}
+HOSTDEVICE constexpr bool phase_exists(int phase) {return Content::NBINS > 0 || (phase != TIGHT && phase != WITHOUT_RADIATION_SHORT);}
 
 // Layout of the state between phases: the variables of the largest system
 template <class Content>
 struct Layout {
-    using Full = typename Phase<double, Content, 3>::System;
+    using Full = typename Phase<double, Content, FULL>::System;
     static constexpr int SIZE = Full::SIZE;
 
     // Position of a variable of a system
@@ -39,11 +47,11 @@ struct Layout {
     HOSTDEVICE static constexpr int position(int variable) {
         if (variable < System::PHOTON) return variable;
         if (variable < System::POLARIZATION) return Full::PHOTON + variable - System::PHOTON;
-        if (variable < System::NEUTRINO) return Full::POLARIZATION + variable - System::POLARIZATION;
-        if (variable < System::MASSIVE) return Full::NEUTRINO + variable - System::NEUTRINO;
-        if (variable >= System::DARK_NEUTRINO) return Full::DARK_NEUTRINO + variable - System::DARK_NEUTRINO;
+        if (variable < System::UR) return Full::POLARIZATION + variable - System::POLARIZATION;
+        if (variable < System::NCDM) return Full::UR + variable - System::UR;
+        if (variable >= System::DR) return Full::DR + variable - System::DR;
         const int bin_size = System::RELATIVISTIC ? 1 : System::BIN_SIZE;
-        return Full::momentum((variable - System::MASSIVE) / bin_size) + (variable - System::MASSIVE) % bin_size;
+        return Full::momentum((variable - System::NCDM) / bin_size) + (variable - System::NCDM) % bin_size;
     }
 };
 
@@ -67,10 +75,10 @@ HOSTDEVICE void set_other_multipoles(const Real *y, double *full) {
     UNROLL
     for (int bin = 0; bin < System::Content::NBINS; bin++) {
         UNROLL
-        for (int l = System::BIN_SIZE; l <= LONG; l++) full[Full::momentum(bin) + l] = System::RELATIVISTIC ? (double) y[System::NEUTRINO + l] : 0.;
+        for (int l = System::BIN_SIZE; l <= LONG; l++) full[Full::momentum(bin) + l] = System::RELATIVISTIC ? (double) y[System::UR + l] : 0.;
     }
     UNROLL
-    for (int l = System::LDARK + 1; l <= Full::LDARK; l++) full[Full::DARK_NEUTRINO + l] = 0.;
+    for (int l = System::LDR + 1; l <= Full::LDR; l++) full[Full::DR + l] = 0.;
 }
 
 // Its transpose. The derivatives with respect to the values that these multipoles had before the phase are 0.
@@ -81,12 +89,12 @@ HOSTDEVICE void set_other_multipoles_adjoint(double *full_bar, Real *y_bar) {
     for (int bin = 0; bin < System::Content::NBINS; bin++) {
         UNROLL
         for (int l = System::BIN_SIZE; l <= LONG; l++) {
-            if (System::RELATIVISTIC) y_bar[System::NEUTRINO + l] += (Real) full_bar[Full::momentum(bin) + l];
+            if (System::RELATIVISTIC) y_bar[System::UR + l] += (Real) full_bar[Full::momentum(bin) + l];
             full_bar[Full::momentum(bin) + l] = 0.;
         }
     }
     UNROLL
-    for (int l = System::LDARK + 1; l <= Full::LDARK; l++) full_bar[Full::DARK_NEUTRINO + l] = 0.;
+    for (int l = System::LDR + 1; l <= Full::LDR; l++) full_bar[Full::DR + l] = 0.;
 }
 
 // Work arrays of a step. The state at each stage is only kept for the adjoint.

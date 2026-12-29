@@ -1,4 +1,4 @@
-"""Compute the constants of neutrinos that are written in include/ebax/columns.h: momentum bins, and damping of the multipoles.
+"""Compute the constants of neutrinos that are written in include/ebax/content.h: momentum bins, and damping of the multipoles.
 
 python tools/neutrino_constants.py [number of bins] [largest multipole of long hierarchies] [and of short ones]
 """

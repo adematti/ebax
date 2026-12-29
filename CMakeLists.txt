@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.19)
 project(ebax LANGUAGES CXX)
 
 option(EBAX_BUILD_CUDA "Build the CUDA backend" ON)
-set(EBAX_CONTENTS Minimal Extended Curved Horndeski Modified Interacting Decaying Oscillating CACHE STRING "Contents of the universe to compile, among those at the end of include/ebax/columns.h")
+set(EBAX_CONTENTS Minimal Extended Curved Horndeski Modified Interacting Decaying Oscillating CACHE STRING "Contents of the universe to compile, among those at the end of include/ebax/content.h")
 
 # Layout: include/ebax holds the equations and the integrator, compiled for both backends; cpu/ and cuda/ only hold the loops over threads.
 if(NOT CMAKE_BUILD_TYPE)

@@ -2,10 +2,10 @@
 // Operations on a linear system dy / dln(a) = A y, and their transposes, from one declaration of its terms.
 //
 // A is a sum of constant sparse matrices times functions of time, the rates (see table.h). A system declares its terms in three functions:
-//   sums(term), for a few global quantities that are combinations of the variables and of the sums declared before: the metric, ...
+//   sums(term), for a few global quantities, such as the metric, that are combinations of the variables and of the sums declared before,
 //   equations(term), for the derivatives of the variables, from the variables and the sums,
 //   outputs(term), for what is kept, from the variables, the sums and the outputs declared before.
-// term(target, column, factor, source) stands for target += factor * rate[column] * source, and column UNIT for a rate of 1. Sums are numbered after
+// term(target, coefficient, factor, source) stands for target += factor * rate[coefficient] * source, and the coefficient UNIT for a rate of 1. Sums are numbered after
 // the variables, and vectors called extended hold both; outputs are numbered after the sums. The lists of terms are known to the compiler, which sees plain
 // arithmetic.
 #include "table.h"
@@ -13,40 +13,40 @@
 namespace ebax {
 
 struct Term {
-    int target = 0, column = UNIT, source = 0;
+    int target = 0, coefficient = UNIT, source = 0;
     double factor = 0.;
 };
 
 struct TermList {
     Term terms[768];
     int size = 0;
-    constexpr void operator()(int target, int column, double factor, int source) {
+    constexpr void operator()(int target, int coefficient, double factor, int source) {
         terms[size].target = target;
-        terms[size].column = column;
+        terms[size].coefficient = coefficient;
         terms[size].source = source;
         terms[size].factor = factor;
         size++;
     }
 };
 
-// The same terms, with the position of their column in the table of the content
+// The same terms, with the position of their coefficient in the table of the content
 template <class Content>
-constexpr TermList locate_columns(TermList term) {
-    for (int i = 0; i < term.size; i++) term.terms[i].column = Content::position(term.terms[i].column);
+constexpr TermList locate_coefficients(TermList term) {
+    for (int i = 0; i < term.size; i++) term.terms[i].coefficient = Content::position(term.terms[i].coefficient);
     return term;
 }
 
-template <class System> constexpr TermList list_sums() {TermList term; System::sums(term); return locate_columns<typename System::Content>(term);}
-template <class System> constexpr TermList list_equations() {TermList term; System::equations(term); return locate_columns<typename System::Content>(term);}
-template <class System> constexpr TermList list_outputs() {TermList term; System::outputs(term); return locate_columns<typename System::Content>(term);}
+template <class System> constexpr TermList list_sums() {TermList term; System::sums(term); return locate_coefficients<typename System::Content>(term);}
+template <class System> constexpr TermList list_equations() {TermList term; System::equations(term); return locate_coefficients<typename System::Content>(term);}
+template <class System> constexpr TermList list_outputs() {TermList term; System::outputs(term); return locate_coefficients<typename System::Content>(term);}
 template <class System> struct Sums {static constexpr TermList LIST = list_sums<System>();};
 template <class System> struct Equations {static constexpr TermList LIST = list_equations<System>();};
 template <class System> struct Outputs {static constexpr TermList LIST = list_outputs<System>();};
 
-template <int COLUMN, typename Real>
+template <int COEFFICIENT, typename Real>
 HOSTDEVICE Real weigh(const Real *rate, double factor) {
-    if constexpr (COLUMN == UNIT) return Real(factor);
-    else return Real(factor) * rate[COLUMN];
+    if constexpr (COEFFICIENT == UNIT) return Real(factor);
+    else return Real(factor) * rate[COEFFICIENT];
 }
 
 // out += A y
@@ -57,7 +57,7 @@ struct Product {
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[INDEX];
-        out[term.target] += weigh<term.column>(rate, term.factor) * y[term.source];
+        out[term.target] += weigh<term.coefficient>(rate, term.factor) * y[term.source];
     }
 };
 
@@ -69,7 +69,7 @@ struct TransposedProduct {
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[Terms::LIST.size - 1 - INDEX];
-        out[term.source] += weigh<term.column>(rate, term.factor) * z[term.target];
+        out[term.source] += weigh<term.coefficient>(rate, term.factor) * z[term.target];
     }
 };
 
@@ -81,7 +81,7 @@ struct Sensitivity {
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[INDEX];
-        if constexpr (term.column != UNIT) rate_bar[term.column] += Real(term.factor) * z[term.target] * y[term.source];
+        if constexpr (term.coefficient != UNIT) rate_bar[term.coefficient] += Real(term.factor) * z[term.target] * y[term.source];
     }
 };
 
@@ -93,8 +93,8 @@ struct Drift {
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[INDEX];
-        if constexpr (term.column != UNIT) out[term.target] += Real(term.factor) * slope[term.column] * y[term.source];
-        if constexpr (term.source >= System::SIZE) out[term.target] += weigh<term.column>(rate, term.factor) * y_slope[term.source];
+        if constexpr (term.coefficient != UNIT) out[term.target] += Real(term.factor) * slope[term.coefficient] * y[term.source];
+        if constexpr (term.source >= System::SIZE) out[term.target] += weigh<term.coefficient>(rate, term.factor) * y_slope[term.source];
     }
 };
 
@@ -106,8 +106,8 @@ struct TransposedDrift {
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr Term term = Terms::LIST.terms[Terms::LIST.size - 1 - INDEX];
-        if constexpr (term.column != UNIT) y_bar[term.source] += Real(term.factor) * slope[term.column] * out_bar[term.target];
-        if constexpr (term.source >= System::SIZE) y_slope_bar[term.source] += weigh<term.column>(rate, term.factor) * out_bar[term.target];
+        if constexpr (term.coefficient != UNIT) y_bar[term.source] += Real(term.factor) * slope[term.coefficient] * out_bar[term.target];
+        if constexpr (term.source >= System::SIZE) y_slope_bar[term.source] += weigh<term.coefficient>(rate, term.factor) * out_bar[term.target];
     }
 };
 
