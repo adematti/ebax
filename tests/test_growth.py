@@ -85,6 +85,29 @@ def test_gravity(model, params, strength, tolerance):
     np.testing.assert_allclose(effect, expected, rtol=tolerance)
 
 
+# One set of parameters for each model where matter does not grow in the same way
+MODELS = {'base': {'w0_fld': -0.8, 'wa_fld': -0.6}, 'curved': {'omega_k': 0.02}, 'mu_sigma': {'mu0': 0.3}, 'ndgp': {'omega_rc': 0.1}, 'hu_sawicki': {'fR0': 1e-5},
+          'bertschinger_zukin': {'beta_1': 1.3, 'lambda_1': 30., 'exp_s': 3.}, 'growth_index': {'gamma_0': 0.65}, 'binned': {'mu1': 1.2, 'mu2': 0.9}, 'propto_omega': {'c_B': 0.3, 'c_M': 0.1},
+          'hill_valley': {'c_M': -0.05, 'tau_M': 1.5}, 'interacting': {'dark_exchange': 0.2, 'xi_ds': 50., 'w0_fld': -0.9}, 'decaying': {'decay_fraction': 0.1, 'decay_rate': 50., 'm_ncdm': 0.02},
+          'early_dark_energy': {'f_ede': 0.1}}
+
+
+@pytest.mark.parametrize('model', MODELS)
+def test_background(model, step=1e-3):
+    """Growth factor and rate of the background, against the perturbations."""
+    solution, z = get_engine(model, MODELS[model])({}), np.array([0.3, 1., 2.])
+    delta = {shift: np.asarray(solution.fourier.transfer_functions(z=np.exp(-shift) * (1. + z) - 1.)['delta_cb']) for shift in [-step, 0., step]}
+    today = np.asarray(solution.fourier.transfer_functions(z=np.zeros(1))['delta_cb'])
+    factor, rate = solution.background.growth_factor(z, k=K), solution.background.growth_rate(z, k=K)
+    expected_factor, expected_rate = delta[0.] / today, np.log(delta[step] / delta[-step]) / (2. * step)
+    print(f'relative differences: growth factor {factor / expected_factor - 1.}\ngrowth rate {rate / expected_rate - 1.}')
+    np.testing.assert_allclose(factor, expected_factor, rtol=2e-4)
+    np.testing.assert_allclose(rate, expected_rate, rtol=1e-3)
+    without = solution.background.growth_factor(z)
+    if model in ['hu_sawicki', 'bertschinger_zukin', 'propto_omega']: assert np.isnan(without).all()  # the growth depends on k
+    else: np.testing.assert_allclose(without, factor[0], rtol=1e-4)
+
+
 def test_growth_index():
     """d ln(delta) / d ln(a) = Omega_m^gamma, by definition."""
     delta = get_delta_cb('growth_index', {'gamma_0': 0.65})

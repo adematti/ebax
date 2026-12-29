@@ -42,7 +42,7 @@ from ebax import EbaxEngine
 engine = EbaxEngine(model='base', ellmax=2500)  # chooses the time steps, and calculates tables, once
 solution = engine({'h': 0.67, 'omega_cdm': 0.12, 'm_ncdm': 0.1})  # other parameters have their default values
 
-solution.background.comoving_radial_distance(0.5)  # in Mpc; also efunc, hubble_function, time, luminosity_distance...
+solution.background.comoving_radial_distance(0.5)  # in Mpc; also efunc, hubble_function, time, luminosity_distance, growth_factor...
 solution.thermodynamics.rs_drag                    # sound horizon, in Mpc
 solution.fourier.pk_kz(z=[0., 1.])                 # matter power spectrum in Mpc^3, of shape (len(engine.k), 2)
 solution.fourier.pk_kz(z=0.5, of='theta_cb')       # that of the velocity divergence of cold dark matter and baryons

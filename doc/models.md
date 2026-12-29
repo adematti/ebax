@@ -61,7 +61,11 @@ density of baryons, or a smaller cross section.
 - When this energy follows the perturbations of cold dark matter, dark energy, which stays smooth, flows towards them, such that the total energy is conserved.
 - For k < 0.002 /Mpc, the effect of scattering depends on how dark energy is described: the largest difference with dsCLASS is 0.4%, at 0.001 /Mpc.
 
-## Equation of the growth
+## Growth of matter
+
+`solution.background.growth_factor(z, k=None)` and `solution.background.growth_rate(z, k=None)` are those of cold dark matter and baryons well inside the horizon, with the expansion, the interactions and the strength of gravity of the
+model. `k`, in 1/Mpc, is needed for theories of gravity whose strength depends on it; without it, the result is nan for them. For z < 3, they are within 2e-4 of the perturbations if neutrinos are light. Neutrinos do not follow matter,
+unless `mass='m'`: with 0.4 eV, the growth from z = 1 is 0.5% different from that of the perturbations.
 
 `solution.background.growth_coefficients` and, for theories of gravity, `solution.background.diagnostics['quasi_static']` give the coefficients of the equation of the growth of cold dark matter and baryons inside the
 horizon. They are what perturbation theory codes need to calculate non-linear corrections.

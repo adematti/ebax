@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import constants, dark_sector, scalar_field, solvers
+from . import constants, dark_sector, growth, scalar_field, solvers
 from .grid import LNA, cumulative_integral
 from .interpolation import interpolate
 from .models import MODELS
@@ -223,6 +223,29 @@ class Background:
     def luminosity_distance(self, z):
         """Distance, in Mpc, for which the flux of a source is its luminosity divided by 4 pi times its square."""
         return self.comoving_transverse_distance(z) * (1. + jnp.asarray(z))
+
+    def growth_factor(self, z, k=None, mass='cb'):
+        """Density contrast of cold dark matter and baryons well inside the horizon, relative to today, with the expansion, the interactions and the strength of gravity of the model.
+
+        Parameters
+        ----------
+        z : float, array
+            Redshift. The result is nan beyond 1000.
+        k : float, array, optional
+            Wavenumber, in 1/Mpc. It is needed for theories of gravity whose strength depends on it: without it, the result is nan for them.
+        mass : str, optional
+            What attracts matter: 'cb' for cold dark matter and baryons, or 'm' to add massive neutrinos, as if they had the same density contrast.
+
+        Returns
+        -------
+        growth_factor : array
+            Of shape (*shape of k, *shape of z).
+        """
+        return jnp.exp(growth.compute(self, z, k, mass)[0])
+
+    def growth_rate(self, z, k=None, mass='cb'):
+        """Derivative of the logarithm of :meth:`growth_factor` with respect to ln(a)."""
+        return growth.compute(self, z, k, mass)[1]
 
     @property
     def curved(self):

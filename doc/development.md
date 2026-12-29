@@ -11,6 +11,7 @@ In `ebax/`, modules and quantities have the names of CLASS and cosmoprimo where 
 | `gravity.py`, `dark_sector.py`, `scalar_field.py` | what is specific to models: theories of gravity; dark energy, its interactions, and decays; early dark energy |
 | `background.py` | `Background`: expansion, densities, distances |
 | `thermodynamics.py` | `Thermodynamics`: recombination, reionization, opacity, sound speed of baryons, decoupling. `Visibility` of the CMB |
+| `growth.py` | growth factor and rate of matter well inside the horizon, for `Background` |
 | `primordial.py` | `Primordial`: power spectrum of the initial perturbations |
 | `perturbations.py` | `Perturbations`: coefficients of the equations, initial conditions, result of the integration |
 | `steps.py` | approximations, i.e. phases of the integration, and choice of the time steps |
@@ -92,7 +93,7 @@ They run on the device that JAX uses: `JAX_PLATFORMS=cpu` chooses the CPU.
 | File | ebax is compared with |
 |---|---|
 | `test_references.py` | CLASS, CAMB, or one of their variants: P(k), spectra of the CMB, distances and sound horizon, for each entry of `REFERENCES` in `references.py` |
-| `test_growth.py` | the equations of the growth of matter, for the gravity of DGP, that of Bertschinger & Zukin, the growth index, and exchanges of energy between dark matter and dark energy |
+| `test_growth.py` | the equations of the growth of matter, integrated apart, for the gravity of DGP, that of Bertschinger & Zukin, the growth index, and exchanges of energy between dark matter and dark energy; and, for each model, the growth factor and rate of `Background` with the perturbations |
 | `test_derivatives.py` | itself: derivatives in reverse mode, in forward mode, and from finite differences, for each compiled solver |
 
 For extensions of the standard cosmology, what is compared is the ratio of the results with and without the effect. The tolerance then depends on the model only, not on recombination for instance.
