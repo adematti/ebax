@@ -77,6 +77,34 @@ MODELS['ndgp'] = Model('modified', _BASE | {'omega_rc': 0.1}, gravity.ndgp)
 
 If the steps of the integration depend a lot on the new parameters, give `variations` in `models.py`: cosmologies for which the steps must also be short enough.
 
+Then add tests: see below.
+
+## Tests
+
+```bash
+pip install .[tests]
+pytest tests                                    # 11 minutes on 4 cores
+pytest tests/test_references.py -k curved -rP   # some of them, with the differences that were measured
+```
+
+They run on the device that JAX uses: `JAX_PLATFORMS=cpu` chooses the CPU.
+
+| File | ebax is compared with |
+|---|---|
+| `test_references.py` | CLASS, CAMB, or one of their variants: P(k), spectra of the CMB, distances and sound horizon, for each entry of `REFERENCES` in `references.py` |
+| `test_growth.py` | the equations of the growth of matter, for the gravity of DGP, that of Bertschinger & Zukin, the growth index, and exchanges of energy between dark matter and dark energy |
+| `test_derivatives.py` | itself: derivatives in reverse mode, in forward mode, and from finite differences, for each compiled solver |
+
+For extensions of the standard cosmology, what is compared is the ratio of the results with and without the effect. The tolerance then depends on the model only, not on recombination for instance.
+
+The results of the other codes are in `tests/references/`, with their version and options: these codes are not needed to run the tests. To add a reference, write an entry of `REFERENCES`, then run
+
+```bash
+python tests/references.py NAME
+```
+
+This needs [pyclass](https://github.com/adematti/pyclass) for CLASS and its variants, or CAMB, ISiTGR or MGCAMB, depending on the entry.
+
 ## Build
 
 `pip install .` runs CMake. Its options are given with `-C cmake.define.NAME=VALUE`:

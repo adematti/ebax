@@ -15,6 +15,7 @@ classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :
 
 [project.optional-dependencies]
 examples = ["matplotlib", "pyclass @ git+https://github.com/adematti/pyclass"]
+tests = ["pytest", "h5py"]
 
 [tool.scikit-build]
 minimum-version = "0.10"

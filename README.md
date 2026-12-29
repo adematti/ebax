@@ -88,7 +88,7 @@ Cosmology(engine='ebax', ebax_model='mu_sigma', mu0=0.2)
 |---|---|
 | `minimal` | massless neutrinos and a cosmological constant |
 | `base` | massive neutrinos, and dark energy with w = w0 + wa (1 - a) |
-| `curved` | curvature |
+| `curved` | curvature, with the massive neutrinos and the dark energy of `base` |
 | `propto_omega`, `hill_valley` | Horndeski gravity |
 | `mu_sigma`, `binned`, `bertschinger_zukin`, `bertschinger_zukin_mass`, `growth_index` | strengths of gravity that depend on time and scale |
 | `hu_sawicki`, `ndgp` | f(R) and DGP gravity |
@@ -96,15 +96,16 @@ Cosmology(engine='ebax', ebax_model='mu_sigma', mu0=0.2)
 | `decaying` | decays of cold dark matter and massive neutrinos to dark radiation |
 | `early_dark_energy` | scalar field in the potential (1 - cos theta)^n |
 
-All of them have the parameters of `base`, except `minimal`. You can add yours to `ebax.MODELS`, for instance a dark energy of any density. [doc/models.md](doc/models.md) gives their own parameters, their accuracy, their computing time and their domain of validity.
+All models but `minimal` have the parameters of `base`, i.e. massive neutrinos, w0 and wa, in addition to their own. You can add yours to `ebax.MODELS`, for instance a dark energy of any density. [doc/models.md](doc/models.md) gives their own parameters, their accuracy, their computing time and their domain of validity.
 
 ## Accuracy and computing time
 
 - **P(k)** is within 0.11% of CLASS up to 10 /Mpc, for 0 < z < 2 and up to 3 x 0.2 eV, when CLASS does not use its fluid approximation for neutrinos.
-- **Lensed spectra of the CMB** are within 3e-4 of CLASS for TT and EE, and 1e-4 for TE, up to l = 7000 (mean difference in wide ranges of l). Between l = 7000 and 9500, TT and EE are within 0.15% of CAMB.
+- **Lensed spectra of the CMB** are within 3e-4 of CLASS for TT and EE, and 1e-4 for TE, up to l = 7000 (mean difference in wide ranges of l). TT and EE are within 0.11% of CAMB up to l = 7000, and 0.2% up to l = 9500.
 - **The spectrum of the lensing potential** is within 0.1% for 30 < L < 9500.
 
 These numbers are for a high precision of CLASS and CAMB. In particular, lensing at l = 9500 needs at least 4000 multipoles beyond the last one: with 2500, CLASS is 1% too low in EE.
+[tests/](tests/) compares each model with CLASS, CAMB, or one of their variants: see [how to run them](doc/development.md#tests).
 
 Time in ms on an A100, in single precision, after compilation, which takes less than a minute (2026-12-29; 2026-12-26 for `minimal`):
 
@@ -117,9 +118,6 @@ Time in ms on an A100, in single precision, after compilation, which takes less 
 P(k) is calculated at 100 wavenumbers up to 10 /Mpc and 10 redshifts. A batch of 64 takes 7 GB of memory with the gradient of the CMB.
 
 Not there yet: tensor modes, the correlation of the lensing potential with temperature and polarization, the density contrasts of photons and massless neutrinos, and second derivatives (`jax.hessian`).
-
-Known error: on a GPU, derivatives in reverse mode (`jax.grad`) of `propto_omega` and `hill_valley` miss a contribution, in the parts of the integration that are in double precision. With `precision='double'`, they can be wrong
-by more than 10%. In forward mode (`jax.jacfwd`), or on a CPU, they are right.
 
 ## Documentation
 

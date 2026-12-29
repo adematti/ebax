@@ -127,7 +127,7 @@ HOSTDEVICE void take_step_adjoint(const Table &table, const Wavenumber<Real> &wa
     for (int i = 0; i < SIZE; i++) y_bar[i] = start_bar[i] + from_drift[i];
     if constexpr (WITH_TABLE) {
         add_drift_sensitivity<System>(work.start, work.start_slope, drift_bar, from_drift, slope_from_drift, first_rate_bar, slope_bar);
-        table.rate_slopes_adjoint(slopes_bar, wavenumber, x, work.rates[0], work.slopes, slope_bar, first_rate_bar);
+        table.template rate_slopes_adjoint<System>(slopes_bar, wavenumber, x, work.rates[0], work.slopes, slope_bar, first_rate_bar);
         table.rates_adjoint(values_bar, wavenumber, x, work.rates[0], first_rate_bar);
     }
 }

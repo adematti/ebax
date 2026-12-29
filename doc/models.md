@@ -12,7 +12,7 @@ ebax.MODELS['early_dark_energy'].params  # all parameters, with their default va
 
 ## Parameters and accuracy
 
-The last column is the largest difference with a reference code for the effect of the model on P(k), up to 3 /Mpc, then on the temperature of the CMB, up to l = 2500.
+The last column is the largest difference with a reference code for the effect of the model on P(k), up to 3 /Mpc, then on the temperature of the CMB, up to l = 2500. Most of these comparisons are in [tests/](development.md#tests).
 
 | `model` | Parameters | Description | Reference |
 |---|---|---|---|
@@ -25,8 +25,8 @@ The last column is the largest difference with a reference code for the effect o
 | `mu_sigma` | `mu0`, `Sigma0` | strengths of gravity proportional to the fraction of dark energy | ISiTGR: 2e-5, 4e-4 |
 | `hu_sawicki` | `fR0`, `n_fR` | f(R) gravity, quasi-static | MGCAMB: 2e-3, 4e-5 |
 | `ndgp` | `omega_rc` | normal branch of DGP gravity, quasi-static | equation of the growth: 3e-4 |
-| `bertschinger_zukin` | `beta_1`, `lambda_1`, `exp_s` | mu = (1 + beta_1 x) / (1 + x), with x = lambda_1^2 k^2 a^exp_s, and Sigma = 1 | ISiTGR: 2e-4 up to 1 /Mpc and 1e-2 at 3 /Mpc, 1e-4; equation of the growth: 7e-4 up to 3 /Mpc |
-| `bertschinger_zukin_mass` | `mu_kinf_BZmass`, `lambda_a_BZmass`, `lambda_dS_BZmass` | the same, for a length that depends on time and tends to that of a de Sitter universe | equation of the growth: 1e-4 |
+| `bertschinger_zukin` | `beta_1`, `lambda_1`, `exp_s` | mu = (1 + beta_1 x) / (1 + x), with x = lambda_1^2 k^2 a^exp_s, and Sigma = 1 | ISiTGR: 2e-4 up to 1 /Mpc and 1e-2 at 3 /Mpc, 1e-4; equation of the growth: 1.5e-3 up to 3 /Mpc |
+| `bertschinger_zukin_mass` | `mu_kinf_BZmass`, `lambda_a_BZmass`, `lambda_dS_BZmass` | the same, for a length that depends on time and tends to that of a de Sitter universe | equation of the growth: 6e-4 |
 | `growth_index` | `gamma_0`, `gamma_a`, `t_k` | growth rate Omega_m(a)^gamma, on scales smaller than `t_k` times the comoving Hubble rate | ISiTGR: 1e-4, 1e-4 |
 | `binned` | `mu1` to `mu4`, `Sigma1` to `Sigma4`, `z_TGR`, `z_tw` | strengths of gravity in four bins of redshift | ISiTGR: 6e-4, 1e-3 |
 | `interacting` | `xi_ds`, `dark_exchange`, `dark_exchange_cdm`, `dark_exchange_mixed`, and these three with `_H0` | scattering of cold dark matter on dark energy, exchange of energy | dsCLASS: 1e-3, 2e-3; isitide, `dark_exchange` from -0.5 to 0.45: 1.4e-3; equation of the growth, each exchange: 2e-4 |
@@ -35,6 +35,9 @@ The last column is the largest difference with a reference code for the effect o
 | `early_dark_energy` | `f_ede`, `log10_z_c`, `theta_i`, `n_ede` | scalar field in the potential (1 - cos theta)^n | AxiCLASS: 2e-4, 8e-4 |
 
 Lengths are in Mpc.
+
+In theories of gravity, the flux of photons and massless neutrinos after recombination is that of general relativity. This is most of the difference with the equation of the growth: relative to the effect of the theory, it is
+about twice the fraction of radiation in the universe when gravity starts to change.
 
 ## Domain of validity
 

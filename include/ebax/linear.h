@@ -43,6 +43,27 @@ template <class System> struct Sums {static constexpr TermList LIST = list_sums<
 template <class System> struct Equations {static constexpr TermList LIST = list_equations<System>();};
 template <class System> struct Outputs {static constexpr TermList LIST = list_outputs<System>();};
 
+constexpr bool has_coefficient(const TermList &term, int position) {
+    for (int i = 0; i < term.size; i++) {
+        if (term.terms[i].coefficient == position) return true;
+    }
+    return false;
+}
+
+// Whether the equations or the sums depend on the coefficient or the ratio at this position, directly or through a ratio
+template <class System>
+constexpr bool in_equations(int position) {
+    using Content = typename System::Content;
+    if (has_coefficient(Equations<System>::LIST, position) || has_coefficient(Sums<System>::LIST, position)) return true;
+    for (int index = 0; index < Content::NRATIOS; index++) {
+        const Ratio ratio = Content::ratio(index);
+        if ((ratio.numerator == position || ratio.denominator == position) && in_equations<System>(Content::NCOEFFICIENTS + index)) return true;
+    }
+    return false;
+}
+
+template <class System, int INDEX> struct InEquations {static constexpr bool VALUE = in_equations<System>(INDEX);};
+
 template <int COEFFICIENT, typename Real>
 HOSTDEVICE Real weigh(const Real *rate, double factor) {
     if constexpr (COEFFICIENT == UNIT) return Real(factor);

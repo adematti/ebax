@@ -16,6 +16,9 @@ struct Wavenumber {
 template <class Content, int INDEX> struct CoefficientPower {static constexpr int VALUE = coefficient_info(Content::coefficient(INDEX)).power;};
 template <class Content, int INDEX> struct RatioAt {static constexpr Ratio VALUE = Content::ratio(INDEX);};
 
+// Whether the equations of a system depend on the coefficient or the ratio at the position INDEX: see linear.h
+template <class System, int INDEX> struct InEquations;
+
 // Operations below act on one of them.
 
 template <class Content, typename Stored, typename Real>
@@ -85,19 +88,23 @@ struct SetRatioAdjoint {
     }
 };
 
-template <class Content, typename Real>
+// The ratios that the equations do not depend on are skipped. Their slope_bar is 0, but nvcc 13.0 reads another value for that of aH / k with Horndeski gravity.
+template <class System, typename Real>
 struct SetRatioSlopeAdjoint {
+    using Content = typename System::Content;
     const Real *rate, *slope;
     Real *slope_bar, *rate_bar;
     template <int INDEX>
     HOSTDEVICE void run() const {
         constexpr int LAST = Content::NRATIOS - 1 - INDEX;
         constexpr Ratio ratio = RatioAt<Content, LAST>::VALUE;
-        const Real bar = slope_bar[Content::NCOEFFICIENTS + LAST] / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
-        if constexpr (ratio.numerator != UNIT) slope_bar[ratio.numerator] += bar;
-        slope_bar[ratio.denominator] -= Real(ratio.factor) * rate[Content::NCOEFFICIENTS + LAST] * bar;
-        rate_bar[Content::NCOEFFICIENTS + LAST] -= Real(ratio.factor) * slope[ratio.denominator] * bar;
-        rate_bar[ratio.denominator] -= Real(ratio.factor) * slope[Content::NCOEFFICIENTS + LAST] * bar;
+        if constexpr (InEquations<System, Content::NCOEFFICIENTS + LAST>::VALUE) {
+            const Real bar = slope_bar[Content::NCOEFFICIENTS + LAST] / (Real(ratio.offset) + Real(ratio.factor) * rate[ratio.denominator]);
+            if constexpr (ratio.numerator != UNIT) slope_bar[ratio.numerator] += bar;
+            slope_bar[ratio.denominator] -= Real(ratio.factor) * rate[Content::NCOEFFICIENTS + LAST] * bar;
+            rate_bar[Content::NCOEFFICIENTS + LAST] -= Real(ratio.factor) * slope[ratio.denominator] * bar;
+            rate_bar[ratio.denominator] -= Real(ratio.factor) * slope[Content::NCOEFFICIENTS + LAST] * bar;
+        }
     }
 };
 
@@ -156,10 +163,10 @@ struct Table {
     }
 
     // Transpose of rate_slopes: derivatives with respect to the rates are added to rate_bar. slope_bar is overwritten.
-    template <typename Real>
+    template <class System, typename Real>
     HOSTDEVICE void rate_slopes_adjoint(Stored *slopes_bar, const Wavenumber<Real> &wavenumber, double x, const Real *rate, const Real *slope, Real *slope_bar,
                                         Real *rate_bar) const {
-        repeat<0, Content::NRATIOS>(SetRatioSlopeAdjoint<Content, Real>{rate, slope, slope_bar, rate_bar});
+        repeat<0, Content::NRATIOS>(SetRatioSlopeAdjoint<System, Real>{rate, slope, slope_bar, rate_bar});
         interpolate_coefficients_adjoint(slopes_bar, wavenumber, x, slope_bar);
     }
 };
