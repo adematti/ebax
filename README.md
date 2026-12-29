@@ -3,7 +3,7 @@
 Another Einstein-Boltzmann code, in JAX, with compiled CPU and CUDA solvers. From cosmological parameters, it calculates the linear matter power spectrum, velocities, and the spectra of the CMB.
 
 - **Fast.** On a GPU, one cosmology takes about 20 ms, and a batch of 64 less than 80 ms.
-- **Differentiable.** Gradients take 2 to 4 times longer than spectra, for any number of parameters.
+- **Differentiable.** Gradients take 2 to 4 times longer than spectra, for any number of parameters. On a GPU, the derivatives of whole spectra with respect to 7 parameters take 4 to 5 times longer.
 - **Accurate.** P(k) is within about 0.1% of CLASS, and the lensed spectra of the CMB within 0.03%.
 - **Easy to extend.** It has curvature, theories of gravity, interactions, decays, early dark energy... and a new theory of gravity takes a few lines of Python.
 
@@ -116,7 +116,10 @@ Time in ms on an A100, in single precision, after compilation, which takes less 
 
 P(k) is calculated at 100 wavenumbers up to 10 /Mpc and 10 redshifts. A batch of 64 takes 7 GB of memory with the gradient of the CMB.
 
-Not there yet: tensor modes, the correlation of the lensing potential with temperature and polarization, the density contrasts of photons and massless neutrinos, and second derivatives (`jax.hessian`). Derivatives in forward mode have only been tested on a CPU so far.
+Not there yet: tensor modes, the correlation of the lensing potential with temperature and polarization, the density contrasts of photons and massless neutrinos, and second derivatives (`jax.hessian`).
+
+Known error: on a GPU, derivatives in reverse mode (`jax.grad`) of `propto_omega` and `hill_valley` miss a contribution, in the parts of the integration that are in double precision. With `precision='double'`, they can be wrong
+by more than 10%. In forward mode (`jax.jacfwd`), or on a CPU, they are right.
 
 ## Documentation
 

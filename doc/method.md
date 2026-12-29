@@ -53,7 +53,8 @@ Recombination is that of RECFAST with corrections fitted to CosmoRec. The heatin
 They are those of the operations of the integration. The positions of the steps and of the switches between sets of variables are constant for them: they only change the result by the error of the integration.
 
 - **In reverse mode** (`jax.grad`, `jax.jacrev`), operations are taken backwards. The cost does not depend on the number of parameters, but is proportional to the number of outputs: this is for a likelihood.
-- **In forward mode** (`jax.jvp`, `jax.jacfwd`), the derivative in one direction is integrated with the perturbations, with the same factorized matrices. The cost is proportional to the number of parameters: on a
-  CPU, each takes 2.4 times longer than P(k), or 1.4 times longer than the spectra of the CMB. This is for the derivatives of whole spectra, e.g. for a Fisher matrix.
+- **In forward mode** (`jax.jvp`, `jax.jacfwd`), the derivative in one direction is integrated with the perturbations, with the same factorized matrices. This is for the derivatives of
+  whole spectra, e.g. for a Fisher matrix. On a CPU, each parameter takes 2.4 times longer than P(k), or 1.4 times longer than the spectra of the CMB. On a GPU, they are a batch: 7 parameters take 4 to 5 times
+  longer than the spectra (91 ms for P(k), 103 ms for the CMB up to l = 2000).
 
 Second derivatives (`jax.hessian`) are not available.
