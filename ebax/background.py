@@ -224,7 +224,7 @@ class Background:
         """Distance, in Mpc, for which the flux of a source is its luminosity divided by 4 pi times its square."""
         return self.comoving_transverse_distance(z) * (1. + jnp.asarray(z))
 
-    def growth_factor(self, z, k=None, mass='cb'):
+    def growth_factor(self, z, k=0., mass='cb'):
         """Density contrast of cold dark matter and baryons well inside the horizon, relative to today, with the expansion, the interactions and the strength of gravity of the model.
 
         Parameters
@@ -232,7 +232,7 @@ class Background:
         z : float, array
             Redshift. The result is nan beyond 1000.
         k : float, array, optional
-            Wavenumber, in 1/Mpc. It is needed for theories of gravity whose strength depends on it: without it, the result is nan for them.
+            Wavenumber, in 1/Mpc, for theories of gravity whose strength depends on it. By default, the result is the limit of small wavenumbers.
         mass : str, optional
             What attracts matter: 'cb' for cold dark matter and baryons, or 'm' to add massive neutrinos, as if they had the same density contrast.
 
@@ -243,7 +243,7 @@ class Background:
         """
         return jnp.exp(growth.compute(self, z, k, mass)[0])
 
-    def growth_rate(self, z, k=None, mass='cb'):
+    def growth_rate(self, z, k=0., mass='cb'):
         """Derivative of the logarithm of :meth:`growth_factor` with respect to ln(a)."""
         return growth.compute(self, z, k, mass)[1]
 

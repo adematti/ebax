@@ -63,9 +63,9 @@ density of baryons, or a smaller cross section.
 
 ## Growth of matter
 
-`solution.background.growth_factor(z, k=None)` and `solution.background.growth_rate(z, k=None)` are those of cold dark matter and baryons well inside the horizon, with the expansion, the interactions and the strength of gravity of the
-model. `k`, in 1/Mpc, is needed for theories of gravity whose strength depends on it; without it, the result is nan for them. For z < 3, they are within 2e-4 of the perturbations if neutrinos are light. Neutrinos do not follow matter,
-unless `mass='m'`: with 0.4 eV, the growth from z = 1 is 0.5% different from that of the perturbations.
+`solution.background.growth_factor(z, k=0.)` and `solution.background.growth_rate(z, k=0.)` are those of cold dark matter and baryons well inside the horizon, with the expansion, the interactions and the strength of gravity of the
+model. `k`, in 1/Mpc, is for theories of gravity whose strength depends on it. By default, the result is the limit of small wavenumbers: that of general relativity for `hu_sawicki`, for instance.
+For z < 3, they are within 2e-4 of the perturbations if neutrinos are light. Neutrinos do not follow matter, unless `mass='m'`: with 0.4 eV, the growth from z = 1 is 0.5% different from that of the perturbations.
 
 `solution.background.growth_coefficients` and, for theories of gravity, `solution.background.diagnostics['quasi_static']` give the coefficients of the equation of the growth of cold dark matter and baryons inside the
 horizon. They are what perturbation theory codes need to calculate non-linear corrections.

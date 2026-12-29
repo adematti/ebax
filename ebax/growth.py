@@ -16,21 +16,16 @@ TIMES = np.arange(len(LNA) - 1 - 2 * STRIDE * NSTEPS, len(LNA), STRIDE)  # from 
 NODES = LNA[TIMES[::2]]
 
 
-def strength_of_gravity(quasi_static, k=None):
-    """Strength of gravity at the wavenumber ``k``, in 1/Mpc, from the four functions of time of :mod:`gravity`. Without ``k``, it is nan if it depends on it."""
+def strength_of_gravity(quasi_static, k):
+    """Strength of gravity at the wavenumber ``k``, in 1/Mpc, from the four functions of time of :mod:`gravity`."""
     h_1, D_0, N_3, N_5 = quasi_static
-
-    def strength(k):
-        denominator = D_0 + N_3 * k**2
-        same = denominator == 0.  # the scalar field of Horndeski gravity has no effect
-        return h_1 * jnp.where(same, 1., (D_0 + N_5 * k**2) / jnp.where(same, 1., denominator))
-
-    if k is not None: return strength(k)
-    small_scale, large_scale = strength(10.), strength(1e-3)
-    return jnp.where(jnp.max(jnp.abs(small_scale - large_scale)) < 1e-4, small_scale, jnp.nan)
+    k2 = jnp.maximum(k, 1e-6)**2  # small enough for the limit k = 0, which is not 0 / 0 then if D_0 = 0
+    denominator = D_0 + N_3 * k2
+    same = denominator == 0.  # the scalar field of Horndeski gravity has no effect
+    return h_1 * jnp.where(same, 1., (D_0 + N_5 * k2) / jnp.where(same, 1., denominator))
 
 
-def solve(background, k=None, mass='cb'):
+def solve(background, k, mass):
     """Integrate the equations with the Runge-Kutta method of order 4: as they are linear, each step is a matrix.
 
     Returns
@@ -82,14 +77,12 @@ def interpolate_cubic(x, values, slopes):
     return jnp.where(x < NODES[0], jnp.nan, result)
 
 
-def compute(background, z, k=None, mass='cb'):
+def compute(background, z, k, mass):
     """Logarithm of the growth factor, and growth rate: see :meth:`background.Background.growth_factor`."""
-    lna = -jnp.log1p(jnp.asarray(z, dtype='f8'))
+    lna, k = -jnp.log1p(jnp.asarray(z, dtype='f8')), jnp.asarray(k, dtype='f8')
 
     def compute_at(k):
         log_growth, rate = solve(background, k, mass)
         return jax.jvp(lambda lna: interpolate_cubic(lna, log_growth, rate) - log_growth[-1], (lna,), (jnp.ones_like(lna),))
 
-    if k is None: return compute_at(None)
-    k = jnp.asarray(k, dtype='f8')
     return tuple(result.reshape(k.shape + lna.shape) for result in jax.vmap(compute_at)(k.ravel()))

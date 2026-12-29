@@ -103,9 +103,9 @@ def test_background(model, step=1e-3):
     print(f'relative differences: growth factor {factor / expected_factor - 1.}\ngrowth rate {rate / expected_rate - 1.}')
     np.testing.assert_allclose(factor, expected_factor, rtol=2e-4)
     np.testing.assert_allclose(rate, expected_rate, rtol=1e-3)
-    without = solution.background.growth_factor(z)
-    if model in ['hu_sawicki', 'bertschinger_zukin', 'propto_omega']: assert np.isnan(without).all()  # the growth depends on k
-    else: np.testing.assert_allclose(without, factor[0], rtol=1e-4)
+    # without a wavenumber, the limit of small ones
+    if model in ['hu_sawicki', 'bertschinger_zukin']: np.testing.assert_allclose(solution.background.growth_factor(Z), grow() / grow()[0], rtol=1e-5)  # general relativity
+    elif model != 'propto_omega': np.testing.assert_allclose(solution.background.growth_factor(z), factor[0], rtol=1e-4)
 
 
 def test_growth_index():
