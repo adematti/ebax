@@ -131,3 +131,7 @@ Not there yet: tensor modes, the correlation of the lensing potential with tempe
   them, fitted to CosmoRec, are those of CAMB 2 (Lewis 2026, arXiv:2607.14854).
 - The approximations follow CLASS (Blas, Lesgourgues & Tram 2011).
 - The lensed spectra follow Challinor & Lewis (2005); the idea to transform only the difference with the spectra before lensing comes from DISCO-CMB.
+
+## Licence
+
+ebax is distributed under the [GNU General Public License, version 3](LICENSE).

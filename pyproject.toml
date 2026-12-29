@@ -8,9 +8,10 @@ version = "0.1.0"
 description = "Another Einstein-Boltzmann code in JAX, with compiled CPU and CUDA solvers"
 authors = [{name = "Arnaud de Mattia"}]
 readme = "README.md"
+license = {text = "GPL-3.0-only"}
 requires-python = ">=3.10"
 dependencies = ["jax>=0.5", "numpy", "scipy"]
-classifiers = ["Programming Language :: Python :: 3"]
+classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]
 
 [project.optional-dependencies]
 examples = ["matplotlib", "pyclass @ git+https://github.com/adematti/pyclass"]
