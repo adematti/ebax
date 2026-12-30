@@ -118,6 +118,7 @@ class StepGrid:
     MIN_LENGTH = 0.02
     SKIPPED_LENGTH = 0.3  # phases shorter than this in ln(a) are skipped: their few steps would not be enough for cosmologies where they are longer
     MAX_STEP = 0.4  # in ln(a), after tight coupling, for the interpolation between steps
+    MARGIN = 0.4  # in ln(a), for the redshift of max_step: steps move with the ends of phases, which depend on the cosmology
 
     def __init__(self, k, thermodynamics, variations=(), tolerance=1e-3, switches=PhaseSwitches(), interpolated=False, max_step=(0., np.inf)):
         self.nodes, self.interpolated, self.switches = np.asarray(k, dtype='f8'), interpolated, switches
@@ -160,9 +161,9 @@ class StepGrid:
                 begin, steps = begins[row, phase], step_ends[row, first_steps[row, phase]:first_steps[row, phase + 1]]
                 edges[row][phase].append(np.concatenate([[0.], (steps - begin) / (ends[row, phase] - begin)]))
 
-        # Uniform steps after the redshift of max_step
-        resolved, max_step = -np.log1p(max_step[0]), max_step[1]
-        for row, phase in np.argwhere(self.active & (fiducial_ends > resolved)):
+        # Uniform steps after the redshift of max_step, in any cosmology
+        resolved, max_step = -np.log1p(max_step[0]) - self.MARGIN, max_step[1]
+        for row, phase in np.argwhere(self.active & (fiducial_ends > resolved) & np.isfinite(max_step)):
             begin, end = fiducial_begins[row, phase], fiducial_ends[row, phase]
             first = max(begin, resolved)
             uniform = np.linspace(first, end, int(np.ceil((end - first) / max_step)) + 1)

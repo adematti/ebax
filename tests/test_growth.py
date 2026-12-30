@@ -128,3 +128,13 @@ def test_exchange(w, exchange=0.1):
     expected = expected[0] / expected[1] / (reference[0] / reference[1])
     print(f'effect on the growth: {effect - 1.}\nrelative difference: {effect / expected - 1.}')
     np.testing.assert_allclose(effect, expected, rtol=1e-5)
+
+
+def test_binned_steps():
+    """Steps are chosen for the parameters of the engine. For others, phases of the calculation end at different times, and steps must still resolve the transitions between bins."""
+    params = {'omega_cdm': 0.16, 'h': 0.75, 'mu1': 0.5, 'mu2': 0.5, 'mu3': 0.5, 'mu4': 0.5}
+    k = np.geomspace(5e-3, 0.3, 30)
+    values, expected = [EbaxEngine(fiducial, k=k, model='binned')(params).fourier.transfer_functions(z=np.array([0.5])) for fiducial in [{}, params]]
+    for name in ['delta_cb', 'theta_cb']:
+        print(f'largest relative difference, {name}: {np.max(np.abs(values[name] / expected[name] - 1.)):.1e}')
+        np.testing.assert_allclose(values[name], expected[name], rtol=2e-3)
