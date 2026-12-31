@@ -72,7 +72,7 @@ To go further:
 - [examples/new_model.py](examples/new_model.py) adds a dark energy and a theory of gravity;
 - [examples/timing.py](examples/timing.py) measures the computing time on your machine.
 
-ebax is also an engine of [cosmoprimo](https://github.com/cosmodesi/cosmoprimo), with its units and interface, and the non-linear corrections of HMcode-2020. It is not in the main branch of cosmoprimo yet.
+ebax is also an engine of [cosmoprimo](https://github.com/cosmodesi/cosmoprimo), with its units and interface, and the non-linear corrections of HMcode-2020.
 
 ```python
 from cosmoprimo import Cosmology
